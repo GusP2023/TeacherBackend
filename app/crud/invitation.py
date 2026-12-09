@@ -1,14 +1,30 @@
 """
 CRUD operations for Invitation model
 """
-import secrets
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.models.invitation import Invitation
 from app.schemas.invitation import InvitationCreate
+from app.utils.invitation_utils import (
+    INVITE_TOKEN_ALPHABET,
+    MAX_TOKEN_GENERATION_ATTEMPTS,
+    generate_invite_token,
+    normalize_invite_token,
+)
+
+__all__ = [
+    "INVITE_TOKEN_ALPHABET",
+    "generate_invite_token",
+    "normalize_invite_token",
+    "create",
+    "get_by_token",
+    "mark_used",
+    "list_by_org",
+]
 
 
 async def create(
@@ -27,24 +43,30 @@ async def create(
         invited_by_id: Teacher org_admin que crea la invitación
         expires_hours: Horas de validez (default 48)
     """
-    # Código corto y legible: 8 chars hex en mayúsculas, formato XXXX-XXXX
-    # Suficientemente seguro para invitaciones de 48h en una app privada
-    raw = secrets.token_hex(4).upper()
-    token = f"{raw[:4]}-{raw[4:]}"  # ej: A3K9-PX2M
+    # Código legible sin caracteres ambiguos: 10 chars en formato XXXXX-XXXXX (ej: K7M2P-9QX4Z)
     expires_at = datetime.now(timezone.utc) + timedelta(hours=expires_hours)
 
-    invitation = Invitation(
-        organization_id=organization_id,
-        email=data.email,
-        role=data.role,
-        token=token,
-        expires_at=expires_at,
-        invited_by_id=invited_by_id,
-    )
-    db.add(invitation)
-    await db.commit()
-    await db.refresh(invitation)
-    return invitation
+    for attempt in range(MAX_TOKEN_GENERATION_ATTEMPTS):
+        token = generate_invite_token()
+        invitation = Invitation(
+            organization_id=organization_id,
+            email=data.email,
+            role=data.role,
+            token=token,
+            expires_at=expires_at,
+            invited_by_id=invited_by_id,
+        )
+        db.add(invitation)
+        try:
+            await db.commit()
+            await db.refresh(invitation)
+            return invitation
+        except IntegrityError:
+            await db.rollback()
+            if attempt == MAX_TOKEN_GENERATION_ATTEMPTS - 1:
+                raise
+
+    raise RuntimeError("No se pudo generar un código de invitación único.")
 
 
 async def get_by_token(db: AsyncSession, token: str) -> Invitation | None:
