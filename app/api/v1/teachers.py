@@ -2,18 +2,20 @@
 Teachers endpoints - Perfil del profesor (solo su propia información)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
 from app.core.database import get_db
-from app.core.security import get_current_teacher
+from app.core.limiter import limiter
+from app.core.logging import log_event, Actions
+from app.core.security import get_current_teacher, get_password_hash, verify_password
 from app.core.permissions import resolve_permissions
 from app.crud import teacher
 from app.models.teacher import Teacher
 from app.models.instrument import Instrument
-from app.schemas.teacher import TeacherUpdate, TeacherResponse
+from app.schemas.teacher import TeacherUpdate, TeacherResponse, ChangePasswordRequest
 
 router = APIRouter()
 
@@ -97,6 +99,56 @@ async def update_my_profile(
     response = TeacherResponse.model_validate(updated_teacher)
     response.permissions = permissions
     return response
+
+
+@router.post(
+    "/me/change-password",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Cambiar la contraseña del profesor autenticado",
+)
+@limiter.limit("5/minute")
+async def change_my_password(
+    request: Request,
+    data: ChangePasswordRequest,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(get_current_teacher),
+):
+    """
+    Cambia la contraseña verificando la actual.
+    Permitido también cuando must_change_password es True; al finalizar lo limpia.
+    """
+    if not verify_password(data.current_password, current_teacher.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La contraseña actual no es correcta.",
+        )
+
+    if data.new_password == data.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="La nueva contraseña debe ser distinta.",
+        )
+
+    current_teacher.password_hash = get_password_hash(data.new_password)
+    current_teacher.must_change_password = False
+    await db.commit()
+
+    teacher_id = current_teacher.id
+    organization_id = current_teacher.organization_id
+    try:
+        await log_event(
+            db,
+            request,
+            action=Actions.PASSWORD_CHANGED,
+            teacher_id=teacher_id,
+            resource="teacher",
+            resource_id=teacher_id,
+            detail=f"teacher_id={teacher_id}, organization_id={organization_id}",
+        )
+    except Exception:
+        pass
+
+    return None
 
 
 # ── Instrumentos ─────────────────────────────────────────────────────────────

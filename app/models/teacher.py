@@ -160,6 +160,14 @@ class Teacher(Base, TimestampMixin):
         comment="Indica si el profesor está activo"
     )
 
+    must_change_password: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=False,
+        server_default="false",
+        comment="True si debe cambiar su contraseña temporal al iniciar sesión"
+    )
+
     is_instructor: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=True, server_default="true",
         comment="True si el teacher tiene clases/horarios. False para roles administrativos."

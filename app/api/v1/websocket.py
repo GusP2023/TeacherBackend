@@ -199,6 +199,9 @@ async def websocket_endpoint(
 
         if not teacher.active:
             raise Exception("Cuenta desactivada.")
+
+        if teacher.must_change_password:
+            raise Exception("Debés cambiar tu contraseña para continuar.")
             
     except Exception as e:
         logger.warning(f"[WebSocket] Error de autenticación: {e}")

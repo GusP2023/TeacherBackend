@@ -21,9 +21,10 @@ Uso:
 
 from datetime import datetime, timedelta, timezone
 from typing import Optional
+import secrets
 import bcrypt
 from jose import JWTError, jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +33,19 @@ from .database import get_db
 
 # Security scheme para Swagger UI
 security = HTTPBearer()
+
+TEMP_PASSWORD_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz"
+TEMP_PASSWORD_LENGTH = 12
+
+ALLOWED_MUST_CHANGE_PASSWORD_ROUTES = {
+    ("GET", "/api/v1/teachers/me"),
+    ("POST", "/api/v1/teachers/me/change-password"),
+}
+
+
+def generate_temporary_password(length: int = TEMP_PASSWORD_LENGTH) -> str:
+    """Genera una contraseña temporal aleatoria sin caracteres ambiguos."""
+    return "".join(secrets.choice(TEMP_PASSWORD_ALPHABET) for _ in range(length))
 
 
 # ========================================
@@ -239,6 +253,7 @@ def refresh_access_token(token: str) -> str:
 # ========================================
 
 async def get_current_teacher(
+    request: Request,
     credentials: HTTPAuthorizationCredentials = Depends(security),
     db: AsyncSession = Depends(get_db)
 ):
@@ -288,6 +303,16 @@ async def get_current_teacher(
             detail="Cuenta desactivada.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if teacher_obj.must_change_password:
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None)
+        method = (request.method or "").upper()
+        if (method, route_path) not in ALLOWED_MUST_CHANGE_PASSWORD_ROUTES:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Debés cambiar tu contraseña para continuar.",
+            )
 
     return teacher_obj
 
@@ -389,5 +414,8 @@ async def get_current_teacher_ws(
 
     if not teacher_obj.active:
         raise Exception("Cuenta desactivada.")
+
+    if teacher_obj.must_change_password:
+        raise Exception("Debés cambiar tu contraseña para continuar.")
 
     return teacher_obj

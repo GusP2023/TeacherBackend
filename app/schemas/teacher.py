@@ -3,7 +3,9 @@ Schemas Pydantic para Teacher (Profesor)
 """
 from datetime import datetime, date
 from decimal import Decimal
-from pydantic import BaseModel, EmailStr, Field, ConfigDict
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, model_validator
+
+from app.core.compensation import validate_compensation
 
 
 class InstrumentSimple(BaseModel):
@@ -74,5 +76,57 @@ class TeacherResponse(TeacherBase):
     permissions: dict[str, bool] = {}
     payment_mode:   str = "per_class"
     monthly_salary: Decimal | None = None
+    must_change_password: bool = False
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class StaffCreate(BaseModel):
+    """Body para crear personal desde el panel administrativo (POST /admin/teachers)."""
+    email: EmailStr
+    name: str = Field(..., min_length=1, max_length=100)
+    phone: str | None = Field(default=None, max_length=20)
+    role: str = Field(default="teacher", pattern="^(teacher|coordinator|administrative)$")
+    is_instructor: bool = True
+    payment_mode: str = Field(default="per_class", pattern="^(per_class|monthly_fixed|mixed)$")
+    monthly_salary: Decimal | None = None
+    tariff_individual: Decimal | None = None
+    tariff_group: Decimal | None = None
+
+    @model_validator(mode="after")
+    def validate_fields(self):
+        stripped_name = self.name.strip()
+        if not stripped_name:
+            raise ValueError("El nombre no puede estar vacío.")
+        self.name = stripped_name
+
+        comp = validate_compensation(
+            is_instructor=self.is_instructor,
+            payment_mode=self.payment_mode,
+            monthly_salary=self.monthly_salary,
+            tariff_individual=self.tariff_individual,
+            tariff_group=self.tariff_group,
+        )
+        self.is_instructor = comp.is_instructor
+        self.payment_mode = comp.payment_mode
+        self.monthly_salary = comp.monthly_salary
+        self.tariff_individual = comp.tariff_individual
+        self.tariff_group = comp.tariff_group
+        return self
+
+
+class StaffCreateResponse(BaseModel):
+    """Respuesta de POST /admin/teachers con contraseña temporal de única visualización."""
+    teacher: TeacherResponse
+    temporary_password: str
+
+
+class ResetPasswordResponse(BaseModel):
+    """Respuesta de POST /admin/teachers/{id}/reset-password."""
+    temporary_password: str
+
+
+class ChangePasswordRequest(BaseModel):
+    """Body de POST /teachers/me/change-password."""
+    current_password: str = Field(..., min_length=1, max_length=100)
+    new_password: str = Field(..., min_length=8, max_length=100)

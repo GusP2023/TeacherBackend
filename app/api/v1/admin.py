@@ -9,7 +9,10 @@ Endpoints:
     PATCH  /admin/invitations/{id}               → Corregir email de invitación pendiente
     DELETE /admin/invitations/{id}               → Revocar/eliminar invitación pendiente
     GET    /admin/teachers                       → Listar teachers de la organización
+    POST   /admin/teachers                       → Crear personal con contraseña temporal
     PATCH  /admin/teachers/{id}                  → Cambiar rol o desactivar un teacher
+    PATCH  /admin/teachers/{id}/profile          → Editar perfil de un teacher
+    POST   /admin/teachers/{id}/reset-password   → Restablecer contraseña temporal de un teacher
     GET    /admin/teachers/{id}/permissions      → Ver permisos efectivos de un teacher
     PATCH  /admin/teachers/{id}/permissions      → Configurar permisos individuales de un teacher
     GET    /admin/permissions/schema             → Ver qué permisos son configurables (con labels)
@@ -20,11 +23,12 @@ from decimal import Decimal
 from typing import Optional, Literal
 
 # pyrefly: ignore [missing-import]
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 # pyrefly: ignore [missing-import]
 from sqlalchemy.ext.asyncio import AsyncSession
 # pyrefly: ignore [missing-import]
 from sqlalchemy import select, or_, func, update, and_, case, delete
+from sqlalchemy.exc import IntegrityError
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import selectinload, joinedload
 # pyrefly: ignore [missing-import]
@@ -33,7 +37,9 @@ from pydantic import BaseModel, Field, ConfigDict, model_validator
 # pyrefly: ignore [missing-import]
 from app.core.database import get_db
 # pyrefly: ignore [missing-import]
-from app.core.security import require_permission
+from app.core.limiter import limiter
+from app.core.logging import log_event, Actions
+from app.core.security import require_permission, generate_temporary_password, get_password_hash
 from app.core.permissions import (
     PERMISSION_DEFAULTS,
     resolve_permissions,
@@ -80,8 +86,13 @@ from app.models.invitation import Invitation
 from app.schemas.organization import OrganizationResponse, OrganizationUpdate
 from app.schemas.invitation import InvitationCreate, InvitationResponse, InvitationUpdateEmail
 from app.schemas.student import StudentResponse
-from app.schemas.teacher import TeacherResponse
-from app.schemas.teacher import TeacherUpdate
+from app.schemas.teacher import (
+    TeacherResponse,
+    TeacherUpdate,
+    StaffCreate,
+    StaffCreateResponse,
+    ResetPasswordResponse,
+)
 from app.schemas.billing import (
     BillingPeriodResponse, BillingPeriodUpdate, BillingPeriodCreate,
     GenerateBillingPeriodsResponse, StudentBillingSummary,
@@ -323,6 +334,98 @@ async def list_org_teachers(
     return result.scalars().all()
 
 
+@router.post(
+    "/teachers",
+    response_model=StaffCreateResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Dar de alta personal directamente desde el panel con contraseña temporal",
+)
+@limiter.limit("10/minute")
+async def create_org_staff(
+    request: Request,
+    response: Response,
+    data: StaffCreate,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("org.invite_teacher")),
+):
+    """
+    Crea una cuenta de personal (teacher, coordinator o administrative) dentro de
+    la organización del administrador con una contraseña temporal aleatoria y
+    must_change_password=True.
+    """
+    if not current_teacher.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tu cuenta no está asociada a ninguna organización.",
+        )
+
+    organization_id = current_teacher.organization_id
+    admin_id = current_teacher.id
+
+    normalized_email = await _validate_invitation_email(
+        db=db,
+        organization_id=organization_id,
+        raw_email=data.email,
+    )
+
+    temporary_password = generate_temporary_password()
+    new_teacher = Teacher(
+        email=normalized_email,
+        password_hash=get_password_hash(temporary_password),
+        name=data.name,
+        phone=data.phone,
+        organization_id=organization_id,
+        role=data.role,
+        active=True,
+        must_change_password=True,
+        is_instructor=data.is_instructor,
+        payment_mode=data.payment_mode,
+        monthly_salary=data.monthly_salary,
+        tariff_individual=data.tariff_individual,
+        tariff_group=data.tariff_group,
+        instruments=[],
+    )
+
+    db.add(new_teacher)
+    try:
+        await db.commit()
+        await db.refresh(new_teacher)
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya existe una cuenta con ese email.",
+        )
+
+    permissions = resolve_permissions(
+        role=new_teacher.role,
+        organization_id=new_teacher.organization_id,
+        custom_permissions=new_teacher.custom_permissions,
+    )
+    teacher_response = TeacherResponse.model_validate(new_teacher)
+    teacher_response.permissions = permissions
+
+    new_teacher_id = new_teacher.id
+    try:
+        await log_event(
+            db,
+            request,
+            action=Actions.STAFF_CREATED,
+            teacher_id=admin_id,
+            resource="teacher",
+            resource_id=new_teacher_id,
+            detail=f"admin_id={admin_id}, teacher_id={new_teacher_id}, organization_id={organization_id}",
+        )
+    except Exception:
+        pass
+
+    response.headers["Cache-Control"] = "no-store"
+    return StaffCreateResponse(
+        teacher=teacher_response,
+        temporary_password=temporary_password,
+    )
+
+
 class AdminStudentResponse(StudentResponse):
     enrollments_count: int
     total_credits: int
@@ -540,6 +643,79 @@ async def admin_update_teacher_profile(
         await db.rollback()
         logger.exception("Error updating teacher profile (admin) %s by %s: %s", teacher_id, getattr(current_teacher, 'id', None), e)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+@router.post(
+    "/teachers/{teacher_id}/reset-password",
+    response_model=ResetPasswordResponse,
+    summary="Restablecer contraseña temporal de un miembro de la organización",
+)
+@limiter.limit("10/minute")
+async def reset_teacher_password(
+    request: Request,
+    response: Response,
+    teacher_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+):
+    """
+    Genera una nueva contraseña temporal para otro miembro de la organización y
+    activa must_change_password=True.
+    """
+    if teacher_id == current_teacher.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Para cambiar tu propia contraseña usá 'Cambiar contraseña'.",
+        )
+
+    if not current_teacher.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tu cuenta no está asociada a ninguna organización.",
+        )
+
+    result = await db.execute(
+        select(Teacher).where(
+            Teacher.id == teacher_id,
+            Teacher.organization_id == current_teacher.organization_id,
+        )
+    )
+    target = result.scalar_one_or_none()
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Teacher no encontrado en tu organización.",
+        )
+
+    if target.role == "org_admin" and current_teacher.role != "org_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo un administrador principal puede restablecer la contraseña de otro administrador.",
+        )
+
+    temporary_password = generate_temporary_password()
+    target.password_hash = get_password_hash(temporary_password)
+    target.must_change_password = True
+    await db.commit()
+
+    admin_id = current_teacher.id
+    organization_id = current_teacher.organization_id
+    target_id = target.id
+    try:
+        await log_event(
+            db,
+            request,
+            action=Actions.PASSWORD_RESET,
+            teacher_id=admin_id,
+            resource="teacher",
+            resource_id=target_id,
+            detail=f"admin_id={admin_id}, target_teacher_id={target_id}, organization_id={organization_id}",
+        )
+    except Exception:
+        pass
+
+    response.headers["Cache-Control"] = "no-store"
+    return ResetPasswordResponse(temporary_password=temporary_password)
 
 
 class InstrumentsUpdate(BaseModel):
