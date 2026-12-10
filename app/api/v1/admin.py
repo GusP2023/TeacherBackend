@@ -4,13 +4,15 @@ Admin endpoints — Gestión de la organización y sus teachers.
 Solo accesibles por teachers con permisos administrativos reales de la organización.
 
 Endpoints:
-    POST  /admin/invite                          → Crear invitación para un nuevo teacher
-    GET   /admin/invitations                     → Listar invitaciones de la organización
-    GET   /admin/teachers                        → Listar teachers de la organización
-    PATCH /admin/teachers/{id}                   → Cambiar rol o desactivar un teacher
-    GET   /admin/teachers/{id}/permissions       → Ver permisos efectivos de un teacher
-    PATCH /admin/teachers/{id}/permissions       → Configurar permisos individuales de un teacher
-    GET   /admin/permissions/schema              → Ver qué permisos son configurables (con labels)
+    POST   /admin/invite                         → Crear invitación para un nuevo teacher
+    GET    /admin/invitations                    → Listar invitaciones de la organización
+    PATCH  /admin/invitations/{id}               → Corregir email de invitación pendiente
+    DELETE /admin/invitations/{id}               → Revocar/eliminar invitación pendiente
+    GET    /admin/teachers                       → Listar teachers de la organización
+    PATCH  /admin/teachers/{id}                  → Cambiar rol o desactivar un teacher
+    GET    /admin/teachers/{id}/permissions      → Ver permisos efectivos de un teacher
+    PATCH  /admin/teachers/{id}/permissions      → Configurar permisos individuales de un teacher
+    GET    /admin/permissions/schema             → Ver qué permisos son configurables (con labels)
 """
 
 from datetime import date, date as datetime_date, time as time_module, datetime as datetime_type, timedelta, time as time_type, timezone, datetime
@@ -74,8 +76,9 @@ from app.schemas.recurring_expense_template import (
     RecurringExpenseTemplateResponse,
 )
 from app.models.organization import Organization
+from app.models.invitation import Invitation
 from app.schemas.organization import OrganizationResponse, OrganizationUpdate
-from app.schemas.invitation import InvitationCreate, InvitationResponse
+from app.schemas.invitation import InvitationCreate, InvitationResponse, InvitationUpdateEmail
 from app.schemas.student import StudentResponse
 from app.schemas.teacher import TeacherResponse
 from app.schemas.teacher import TeacherUpdate
@@ -112,6 +115,47 @@ router = APIRouter()
 # INVITACIONES
 # ────────────────────────────────────────────────────
 
+async def _validate_invitation_email(
+    db: AsyncSession,
+    organization_id: int,
+    raw_email: str,
+    exclude_invitation_id: int | None = None,
+) -> str:
+    """
+    Normaliza el email (strip + lower) y valida que no exista cuenta docente
+    ni otra invitación pendiente en la misma organización.
+    """
+    normalized_email = raw_email.strip().lower()
+
+    existing_teacher = await db.execute(
+        select(Teacher.id).where(func.lower(Teacher.email) == normalized_email)
+    )
+    if existing_teacher.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya existe una cuenta con ese email.",
+        )
+
+    now = datetime.now(timezone.utc)
+    dup_query = select(Invitation.id).where(
+        Invitation.organization_id == organization_id,
+        func.lower(Invitation.email) == normalized_email,
+        Invitation.used_at.is_(None),
+        Invitation.expires_at > now,
+    )
+    if exclude_invitation_id is not None:
+        dup_query = dup_query.where(Invitation.id != exclude_invitation_id)
+
+    existing_invite = await db.execute(dup_query)
+    if existing_invite.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ya hay una invitación pendiente para ese email. Podés corregirla o revocarla.",
+        )
+
+    return normalized_email
+
+
 @router.post(
     "/invite",
     response_model=InvitationResponse,
@@ -135,9 +179,15 @@ async def create_invitation(
             detail="Tu cuenta no está asociada a ninguna organización.",
         )
 
+    normalized_email = await _validate_invitation_email(
+        db=db,
+        organization_id=current_teacher.organization_id,
+        raw_email=data.email,
+    )
+
     invitation = await invitation_crud.create(
         db=db,
-        data=data,
+        data=InvitationCreate(email=normalized_email, role=data.role),
         organization_id=current_teacher.organization_id,
         invited_by_id=current_teacher.id,
     )
@@ -160,6 +210,92 @@ async def list_invitations(
     return await invitation_crud.list_by_org(
         db, current_teacher.organization_id, only_pending=only_pending
     )
+
+
+@router.patch(
+    "/invitations/{invitation_id}",
+    response_model=InvitationResponse,
+    summary="Corregir el email de una invitación pendiente",
+)
+async def update_invitation_email(
+    invitation_id: int,
+    data: InvitationUpdateEmail,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("org.invite_teacher")),
+):
+    """
+    Corrige el email de una invitación pendiente de la organización.
+    No modifica token ni expires_at.
+    """
+    if not current_teacher.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tu cuenta no está asociada a ninguna organización.",
+        )
+
+    invitation = await invitation_crud.get_by_id_and_org(
+        db=db,
+        invitation_id=invitation_id,
+        organization_id=current_teacher.organization_id,
+    )
+    if not invitation:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invitación no encontrada.",
+        )
+
+    if invitation.used_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No se puede modificar una invitación que ya fue usada.",
+        )
+
+    normalized_email = await _validate_invitation_email(
+        db=db,
+        organization_id=current_teacher.organization_id,
+        raw_email=data.email,
+        exclude_invitation_id=invitation.id,
+    )
+
+    return await invitation_crud.update_email(db=db, invitation=invitation, email=normalized_email)
+
+
+@router.delete(
+    "/invitations/{invitation_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Revocar y eliminar una invitación pendiente",
+)
+async def delete_invitation(
+    invitation_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("org.invite_teacher")),
+):
+    """Elimina una invitación de la organización si aún no fue usada."""
+    if not current_teacher.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tu cuenta no está asociada a ninguna organización.",
+        )
+
+    invitation = await invitation_crud.get_by_id_and_org(
+        db=db,
+        invitation_id=invitation_id,
+        organization_id=current_teacher.organization_id,
+    )
+    if not invitation:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Invitación no encontrada.",
+        )
+
+    if invitation.used_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="No se puede eliminar una invitación que ya fue usada.",
+        )
+
+    await invitation_crud.delete_invitation(db=db, invitation=invitation)
+    return None
 
 
 # ────────────────────────────────────────────────────
@@ -316,6 +452,21 @@ async def update_org_teacher(
             detail="Teacher no encontrado en tu organización.",
         )
 
+    if data.active is False and target.role == "org_admin":
+        other_admins_result = await db.execute(
+            select(func.count(Teacher.id)).where(
+                Teacher.organization_id == current_teacher.organization_id,
+                Teacher.role == "org_admin",
+                Teacher.active.is_(True),
+                Teacher.id != target.id,
+            )
+        )
+        if (other_admins_result.scalar_one() or 0) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No se puede desactivar al último administrador de la institución.",
+            )
+
     if data.role is not None:
         if data.role not in VALID_ROLES:
             raise HTTPException(
@@ -364,8 +515,14 @@ async def admin_update_teacher_profile(
                 detail="Teacher no encontrado en tu organización.",
             )
 
+        effective_data = (
+            teacher_crud.filter_protected_financial_fields(target, data)
+            if teacher_id == current_teacher.id and current_teacher.role != "org_admin"
+            else data
+        )
+
         # Reutilizar CRUD update para aplicar cambios parciales (incluye hashing de password si viene)
-        updated = await teacher_crud.update(db=db, teacher_id=teacher_id, teacher_data=data)
+        updated = await teacher_crud.update(db=db, teacher_id=teacher_id, teacher_data=effective_data)
         if not updated:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error al actualizar teacher")
 

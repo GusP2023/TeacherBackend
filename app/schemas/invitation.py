@@ -13,6 +13,29 @@ class InvitationCreate(BaseModel):
     role: str = Field(default="teacher", pattern="^(teacher|coordinator|administrative)$")
 
 
+class InvitationUpdateEmail(BaseModel):
+    """Body del request para corregir el email de una invitación pendiente"""
+    email: EmailStr
+
+
+class InviteInfoRequest(BaseModel):
+    """Body del request para consultar información pública de una invitación"""
+    token: str = Field(...)
+
+    @field_validator("token", mode="before")
+    @classmethod
+    def validate_and_normalize_token(cls, v):
+        return normalize_invite_token(v)
+
+
+class InviteInfoResponse(BaseModel):
+    """Información pública mínima de una invitación válida (sin datos sensibles)"""
+    organization_name: str
+    role: str
+    email: str
+    expires_at: datetime
+
+
 class InvitationResponse(BaseModel):
     id: int
     organization_id: int
@@ -31,11 +54,12 @@ class AcceptInviteRequest(BaseModel):
     """
     Body del request para aceptar una invitación y registrarse.
     El profesor ingresa sus datos personales y sus propias tarifas.
-    El resto (teléfono, bio, instrumentos) se completa desde el perfil.
+    El resto (bio, instrumentos) se completa desde el perfil.
     """
     token: str = Field(...)
     email: EmailStr
     name: str = Field(..., min_length=1, max_length=100)
+    phone: str | None = Field(default=None, max_length=20)
     password: str = Field(..., min_length=8, max_length=100)
     tariff_individual: float = Field(default=50.0, gt=0)
     tariff_group: float = Field(default=30.0, gt=0)

@@ -2,11 +2,68 @@
 CRUD operations for Teacher model
 """
 
+from decimal import Decimal, InvalidOperation
+from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.models.teacher import Teacher
 from app.schemas.teacher import TeacherCreate, TeacherUpdate
 from app.core.security import verify_password, get_password_hash
+
+PROTECTED_FINANCIAL_FIELDS = (
+    "tariff_individual",
+    "tariff_group",
+    "payment_mode",
+    "monthly_salary",
+    "is_instructor",
+)
+
+
+def _normalize_decimal(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value)).normalize()
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _protected_values_equal(field: str, new_value: object, current_value: object) -> bool:
+    if new_value is None or current_value is None:
+        return new_value is None and current_value is None
+    if field in ("tariff_individual", "tariff_group", "monthly_salary"):
+        return _normalize_decimal(new_value) == _normalize_decimal(current_value)
+    if field == "is_instructor":
+        return bool(new_value) is bool(current_value)
+    return str(new_value) == str(current_value)
+
+
+def filter_protected_financial_fields(
+    current_teacher: Teacher,
+    teacher_data: TeacherUpdate,
+) -> TeacherUpdate:
+    """
+    Para usuarios sin rol org_admin, verifica campos financieros protegidos:
+    - Si un campo protegido viene en el payload con valor distinto al actual -> 403.
+    - Si viene con el mismo valor actual -> se ignora (se excluye del update).
+    """
+    sent_fields = teacher_data.model_fields_set
+    for field in PROTECTED_FINANCIAL_FIELDS:
+        if field not in sent_fields:
+            continue
+        new_val = getattr(teacher_data, field)
+        curr_val = getattr(current_teacher, field)
+        if not _protected_values_equal(field, new_val, curr_val):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Esos datos los define tu institución. Pedile el cambio a un administrador.",
+            )
+
+    allowed_data = teacher_data.model_dump(
+        exclude_unset=True,
+        exclude=set(PROTECTED_FINANCIAL_FIELDS),
+    )
+    return TeacherUpdate(**allowed_data)
 
 
 async def get(db: AsyncSession, teacher_id: int) -> Teacher | None:
@@ -43,13 +100,18 @@ async def get_by_email(db: AsyncSession, email: str) -> Teacher | None:
     return result.scalar_one_or_none()
 
 
-async def create(db: AsyncSession, teacher_data: TeacherCreate) -> Teacher:
+async def create(
+    db: AsyncSession,
+    teacher_data: TeacherCreate,
+    commit: bool = True,
+) -> Teacher:
     """
     Crear un profesor nuevo
     
     Args:
         db: Sesión de base de datos
         teacher_data: Datos del profesor a crear
+        commit: Si True hace commit; si False hace flush para transacciones compuestas
     
     Returns:
         Teacher creado con id asignado
@@ -62,7 +124,10 @@ async def create(db: AsyncSession, teacher_data: TeacherCreate) -> Teacher:
     teacher = Teacher(**teacher_dict)
     
     db.add(teacher)
-    await db.commit()
+    if commit:
+        await db.commit()
+    else:
+        await db.flush()
     await db.refresh(teacher)
     
     return teacher

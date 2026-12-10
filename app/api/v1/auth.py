@@ -2,8 +2,10 @@
 Authentication endpoints - Login & Register
 """
 
+from decimal import Decimal
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -16,7 +18,7 @@ from app.crud import invitation as invitation_crud
 from app.schemas.auth import Login, Token
 from app.schemas.teacher import TeacherCreate, TeacherResponse
 from app.schemas.organization import OrganizationCreate
-from app.schemas.invitation import AcceptInviteRequest
+from app.schemas.invitation import AcceptInviteRequest, InviteInfoRequest, InviteInfoResponse
 from app.models.teacher import Teacher
 
 router = APIRouter()
@@ -53,6 +55,19 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if not teacher_obj.active:
+        await log_event(
+            db, request,
+            action=Actions.LOGIN_FAILED,
+            teacher_id=teacher_obj.id,
+            success=False,
+            detail=f"cuenta desactivada: {teacher_obj.email}",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Tu cuenta está desactivada. Contactá a tu institución.",
+        )
+
     access_token = create_access_token(data={"sub": teacher_obj.email})
 
     # Loguear login exitoso
@@ -67,6 +82,7 @@ async def login(
 
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
+@limiter.limit("5/minute")
 async def register(
     request: Request,
     teacher_data: TeacherCreate,
@@ -119,8 +135,43 @@ async def register(
     return Token(access_token=access_token, token_type="bearer")
 
 
+@router.post("/invite-info", response_model=InviteInfoResponse)
+@limiter.limit("10/minute")
+async def invite_info(
+    request: Request,
+    data: InviteInfoRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Consulta pública (sin consumir ni modificar) la información mínima de una
+    invitación válida a partir de su token normalizado.
+    """
+    invitation = await invitation_crud.get_by_token(db, data.token)
+
+    if not invitation:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Token de invitación inválido.",
+        )
+
+    if not invitation.is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Esta invitación ya fue usada o expiró. Solicita una nueva al administrador.",
+        )
+
+    return InviteInfoResponse(
+        organization_name=invitation.organization.name if invitation.organization else "",
+        role=invitation.role,
+        email=invitation.email,
+        expires_at=invitation.expires_at,
+    )
+
+
 @router.post("/accept-invite", response_model=Token, status_code=status.HTTP_201_CREATED)
+@limiter.limit("10/minute")
 async def accept_invite(
+    request: Request,
     data: AcceptInviteRequest,
     db: AsyncSession = Depends(get_db),
 ):
@@ -132,7 +183,7 @@ async def accept_invite(
     crear su cuenta con el rol pre-asignado.
 
     Raises:
-        400: Token inválido, expirado o ya usado
+        400: Token inválido, expirado, ya usado o email distinto al invitado
         409: El email del invitado ya tiene cuenta
     """
     # Buscar la invitación
@@ -150,6 +201,13 @@ async def accept_invite(
             detail="Esta invitación ya fue usada o expiró. Solicita una nueva al administrador.",
         )
 
+    # Verificar que el email coincida con el de la invitación (sin distinguir mayúsculas)
+    if data.email.strip().lower() != (invitation.email or "").strip().lower():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Este código fue emitido para otro email. Pedile a tu institución que lo corrija.",
+        )
+
     # Verificar que el email elegido por el profesor no tenga cuenta
     existing = await teacher.get_by_email(db, email=data.email)
     if existing:
@@ -158,27 +216,66 @@ async def accept_invite(
             detail=f"El email {data.email} ya está registrado. Usa otro email.",
         )
 
-    from decimal import Decimal
-    from app.schemas.teacher import TeacherCreate as TC
-    teacher_data = TC(
-        email=data.email,
-        name=data.name,
-        password=data.password,
-        tariff_individual=Decimal(str(data.tariff_individual)),
-        tariff_group=Decimal(str(data.tariff_group)),
-    )
-    new_teacher = await teacher.create(db, teacher_data)
+    invitation_id = invitation.id
+    organization_id = invitation.organization_id
+    role = invitation.role
 
-    # Asociar a la organización con el rol de la invitación
-    new_teacher.organization_id = invitation.organization_id
-    new_teacher.role = invitation.role
-    await db.commit()
-    await db.refresh(new_teacher)
+    try:
+        # Reclamar la invitación de forma atómica antes de crear el Teacher (sin commit)
+        claimed = await invitation_crud.claim_for_use(db, invitation_id)
+        if not claimed:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Esta invitación ya fue usada o expiró. Solicita una nueva al administrador.",
+            )
 
-    # Marcar la invitación como usada
-    await invitation_crud.mark_used(db, invitation)
+        teacher_data = TeacherCreate(
+            email=data.email,
+            name=data.name,
+            phone=data.phone,
+            password=data.password,
+            tariff_individual=Decimal(str(data.tariff_individual)),
+            tariff_group=Decimal(str(data.tariff_group)),
+        )
+        new_teacher = await teacher.create(db, teacher_data, commit=False)
 
-    access_token = create_access_token(data={"sub": new_teacher.email})
+        # Asociar a la organización con el rol de la invitación en la misma transacción
+        new_teacher.organization_id = organization_id
+        new_teacher.role = role
+
+        await db.commit()
+        await db.refresh(new_teacher)
+    except HTTPException:
+        raise
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"El email {data.email} ya está registrado. Usa otro email.",
+        )
+    except Exception:
+        await db.rollback()
+        raise
+
+    teacher_email = new_teacher.email
+    teacher_id = new_teacher.id
+
+    try:
+        await log_event(
+            db,
+            request,
+            action=Actions.INVITE_ACCEPTED,
+            teacher_id=teacher_id,
+            resource="invitation",
+            resource_id=invitation_id,
+            detail=f"teacher_id={teacher_id}, organization_id={organization_id}, invitation_id={invitation_id}",
+        )
+    except Exception:
+        # El logging nunca debe afectar una respuesta ya confirmada
+        pass
+
+    access_token = create_access_token(data={"sub": teacher_email})
     return Token(access_token=access_token, token_type="bearer")
 
 
@@ -187,7 +284,8 @@ async def accept_invite(
 # ========================================
 @router.post("/refresh", response_model=Token)
 async def refresh_token(
-    credentials: HTTPAuthorizationCredentials = Depends(security)
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Refresh endpoint - Refrescar token JWT expirado o próximo a expirar
@@ -207,7 +305,7 @@ async def refresh_token(
         Token JWT nuevo con 30 días de validez
     
     Raises:
-        401: Si el token es inválido sintácticamente o está corrupto
+        401: Si el token es inválido sintácticamente, está corrupto, o la cuenta fue desactivada
         
     Example:
         POST /auth/refresh
@@ -240,7 +338,21 @@ async def refresh_token(
                 detail="Token inválido - sin email",
                 headers={"WWW-Authenticate": "Bearer"}
             )
-        
+
+        teacher_obj = await teacher.get_by_email(db, email)
+        if not teacher_obj:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Teacher no encontrado",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not teacher_obj.active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Cuenta desactivada.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
         # Crear nuevo token con 30 días de validez (siempre refrescar)
         new_token = create_access_token({"sub": email})
         return Token(access_token=new_token, token_type="bearer")

@@ -32,7 +32,8 @@ class Invitation(Base, TimestampMixin):
         organization_id: FK a la organización que invita
         email: Email del invitado (para validar al aceptar)
         role: Rol que tendrá el invitado al aceptar
-        token: Token único UUID de 32 caracteres
+        token: Código de invitación único en formato XXXXX-XXXXX (10 caracteres
+               del alfabeto legible; también se acepta el formato legado XXXX-XXXX)
         expires_at: Fecha de expiración (48h desde creación)
         used_at: Cuándo fue usada (NULL = pendiente)
         invited_by_id: FK al teacher que la creó (org_admin)
@@ -42,7 +43,7 @@ class Invitation(Base, TimestampMixin):
             organization_id=1,
             email="profesor@escuela.com",
             role="teacher",
-            token="abc123...",
+            token="K7M2P-9QX4Z",
             expires_at=datetime.now() + timedelta(hours=48),
             invited_by_id=1
         )

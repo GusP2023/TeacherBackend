@@ -282,6 +282,13 @@ async def get_current_teacher(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if not teacher_obj.active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Cuenta desactivada.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     return teacher_obj
 
 
@@ -379,5 +386,8 @@ async def get_current_teacher_ws(
 
     if teacher_obj is None:
         raise Exception("Teacher no encontrado")
+
+    if not teacher_obj.active:
+        raise Exception("Cuenta desactivada.")
 
     return teacher_obj

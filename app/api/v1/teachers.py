@@ -68,11 +68,18 @@ async def update_my_profile(
     Raises:
         500: Si ocurre un error al actualizar
     """
+    # Proteger campos financieros si no es org_admin
+    effective_data = (
+        teacher_data
+        if current_teacher.role == "org_admin"
+        else teacher.filter_protected_financial_fields(current_teacher, teacher_data)
+    )
+
     # Actualizar usando el CRUD
     updated_teacher = await teacher.update(
         db,
         teacher_id=current_teacher.id,
-        teacher_data=teacher_data
+        teacher_data=effective_data
     )
     
     if not updated_teacher:
