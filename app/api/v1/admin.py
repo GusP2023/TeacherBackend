@@ -198,7 +198,7 @@ async def create_invitation(
 
     invitation = await invitation_crud.create(
         db=db,
-        data=InvitationCreate(email=normalized_email, role=data.role),
+        data=data.model_copy(update={"email": normalized_email}),
         organization_id=current_teacher.organization_id,
         invited_by_id=current_teacher.id,
     )
@@ -616,6 +616,12 @@ async def admin_update_teacher_profile(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Teacher no encontrado en tu organización.",
+            )
+
+        if "password" in data.model_fields_set:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Para cambiar la contraseña de otra persona usá 'Resetear contraseña'.",
             )
 
         effective_data = (

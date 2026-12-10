@@ -12,7 +12,8 @@ Cada invitación:
 """
 
 from datetime import datetime
-from sqlalchemy import String, ForeignKey, DateTime, Boolean
+from decimal import Decimal
+from sqlalchemy import String, ForeignKey, DateTime, Boolean, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import TYPE_CHECKING
 
@@ -72,6 +73,46 @@ class Invitation(Base, TimestampMixin):
         nullable=False,
         default="teacher",
         comment="Rol que tendrá al aceptar: teacher|coordinator|administrative"
+    )
+
+    name: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+        comment="Nombre sugerido del invitado"
+    )
+
+    is_instructor: Mapped[bool] = mapped_column(
+        Boolean,
+        nullable=False,
+        default=True,
+        server_default="true",
+        comment="True si el invitado dicta clases/horarios"
+    )
+
+    payment_mode: Mapped[str] = mapped_column(
+        String(20),
+        nullable=False,
+        default="per_class",
+        server_default="per_class",
+        comment="Modo de pago: per_class | monthly_fixed | mixed"
+    )
+
+    monthly_salary: Mapped[Decimal | None] = mapped_column(
+        Numeric(10, 2),
+        nullable=True,
+        comment="Salario mensual fijo (si payment_mode es monthly_fixed o mixed)"
+    )
+
+    tariff_individual: Mapped[Decimal | None] = mapped_column(
+        Numeric(10, 2),
+        nullable=True,
+        comment="Tarifa por clase individual"
+    )
+
+    tariff_group: Mapped[Decimal | None] = mapped_column(
+        Numeric(10, 2),
+        nullable=True,
+        comment="Tarifa por alumno en clase grupal"
     )
 
     token: Mapped[str] = mapped_column(

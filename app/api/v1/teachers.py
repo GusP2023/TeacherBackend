@@ -70,6 +70,13 @@ async def update_my_profile(
     Raises:
         500: Si ocurre un error al actualizar
     """
+    # Cerrar cambio directo de contraseña sin verificar la actual
+    if "password" in teacher_data.model_fields_set:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Para cambiar tu contraseña usá 'Cambiar contraseña'.",
+        )
+
     # Proteger campos financieros si no es org_admin
     effective_data = (
         teacher_data

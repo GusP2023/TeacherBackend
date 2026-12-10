@@ -8,6 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.compensation import DEFAULT_TARIFF_GROUP, DEFAULT_TARIFF_INDIVIDUAL
 from app.core.database import get_db
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
@@ -164,6 +165,7 @@ async def invite_info(
         organization_name=invitation.organization.name if invitation.organization else "",
         role=invitation.role,
         email=invitation.email,
+        name=invitation.name,
         expires_at=invitation.expires_at,
     )
 
@@ -216,9 +218,29 @@ async def accept_invite(
             detail=f"El email {data.email} ya está registrado. Usa otro email.",
         )
 
+    resolved_name = (data.name or "").strip() or (invitation.name or "").strip()
+    if not resolved_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El nombre es obligatorio.",
+        )
+
     invitation_id = invitation.id
     organization_id = invitation.organization_id
     role = invitation.role
+    inv_is_instructor = True if invitation.is_instructor is None else bool(invitation.is_instructor)
+    inv_payment_mode = invitation.payment_mode or "per_class"
+    inv_monthly_salary = None if inv_payment_mode == "per_class" else invitation.monthly_salary
+    inv_tariff_individual = (
+        invitation.tariff_individual
+        if invitation.tariff_individual is not None
+        else DEFAULT_TARIFF_INDIVIDUAL
+    )
+    inv_tariff_group = (
+        invitation.tariff_group
+        if invitation.tariff_group is not None
+        else DEFAULT_TARIFF_GROUP
+    )
 
     try:
         # Reclamar la invitación de forma atómica antes de crear el Teacher (sin commit)
@@ -230,19 +252,23 @@ async def accept_invite(
                 detail="Esta invitación ya fue usada o expiró. Solicita una nueva al administrador.",
             )
 
+        # La ficha de remuneración sale de la invitación (se ignoran tariff_* del body)
         teacher_data = TeacherCreate(
             email=data.email,
-            name=data.name,
+            name=resolved_name,
             phone=data.phone,
             password=data.password,
-            tariff_individual=Decimal(str(data.tariff_individual)),
-            tariff_group=Decimal(str(data.tariff_group)),
+            tariff_individual=inv_tariff_individual,
+            tariff_group=inv_tariff_group,
         )
         new_teacher = await teacher.create(db, teacher_data, commit=False)
 
-        # Asociar a la organización con el rol de la invitación en la misma transacción
+        # Asociar organización, rol y ficha completa en la misma transacción
         new_teacher.organization_id = organization_id
         new_teacher.role = role
+        new_teacher.is_instructor = inv_is_instructor
+        new_teacher.payment_mode = inv_payment_mode
+        new_teacher.monthly_salary = inv_monthly_salary
 
         await db.commit()
         await db.refresh(new_teacher)
