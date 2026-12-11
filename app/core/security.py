@@ -375,6 +375,42 @@ def require_permission(permission: str):
     return _check
 
 
+def require_any_permission(*permissions: str):
+    """
+    Dependency que verifica que el teacher autenticado tenga al menos uno de los
+    permisos indicados según sus permisos resueltos (defaults del rol + custom_permissions).
+    """
+    async def _check(current_teacher=Depends(get_current_teacher)):
+        from app.core.permissions import resolve_permissions
+        perms = resolve_permissions(
+            current_teacher.role,
+            current_teacher.organization_id,
+            current_teacher.custom_permissions,
+        )
+        if not any(perms.get(perm, False) for perm in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Permiso requerido (uno de): {', '.join(permissions)}",
+            )
+        return current_teacher
+    return _check
+
+
+async def require_panel_member(
+    current_teacher=Depends(require_role("org_admin", "coordinator", "administrative")),
+):
+    """
+    Dependency que permite el acceso a miembros del panel administrativo
+    (org_admin, coordinator, administrative) pertenecientes a una organización.
+    """
+    if not current_teacher.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tu cuenta no está asociada a ninguna organización.",
+        )
+    return current_teacher
+
+
 async def get_current_teacher_ws(
     token: str,
     db: AsyncSession = Depends(get_db)

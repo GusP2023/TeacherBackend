@@ -5,20 +5,8 @@ from datetime import datetime
 from decimal import Decimal
 from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, model_validator  # noqa: F401
 
-from app.core.compensation import (
-    DEFAULT_TARIFF_GROUP,
-    DEFAULT_TARIFF_INDIVIDUAL,
-    validate_compensation,
-)
+from app.core.compensation import validate_compensation
 from app.utils.invitation_utils import normalize_invite_token
-
-_COMPENSATION_FIELDS = frozenset({
-    "is_instructor",
-    "payment_mode",
-    "monthly_salary",
-    "tariff_individual",
-    "tariff_group",
-})
 
 
 class InvitationCreate(BaseModel):
@@ -37,14 +25,6 @@ class InvitationCreate(BaseModel):
         if self.name is not None:
             stripped = self.name.strip()
             self.name = stripped if stripped else None
-
-        # TODO: eliminar este modo de compatibilidad cuando el panel envíe siempre la ficha (Paso 4)
-        if not (self.model_fields_set & _COMPENSATION_FIELDS):
-            self.is_instructor = True
-            self.payment_mode = "per_class"
-            self.monthly_salary = None
-            self.tariff_individual = DEFAULT_TARIFF_INDIVIDUAL
-            self.tariff_group = DEFAULT_TARIFF_GROUP
 
         comp = validate_compensation(
             is_instructor=self.is_instructor,

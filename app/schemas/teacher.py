@@ -81,6 +81,18 @@ class TeacherResponse(TeacherBase):
     model_config = ConfigDict(from_attributes=True)
 
 
+class TeacherDirectoryItem(BaseModel):
+    """Representación mínima no sensible para GET /admin/teachers/directory."""
+    id: int
+    name: str
+    active: bool
+    is_instructor: bool = True
+    role: str
+    instruments: list[InstrumentSimple] = []
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class StaffCreate(BaseModel):
     """Body para crear personal desde el panel administrativo (POST /admin/teachers)."""
     email: EmailStr

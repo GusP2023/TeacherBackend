@@ -27,6 +27,15 @@ class CashAccountResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class CashAccountOption(BaseModel):
+    """Opción mínima de cuenta financiera sin saldos ni montos."""
+    id: int
+    name: str
+    active: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class LedgerSubItem(BaseModel):
     description: str | None = None
     amount: Decimal

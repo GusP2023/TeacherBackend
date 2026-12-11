@@ -39,7 +39,13 @@ from app.core.database import get_db
 # pyrefly: ignore [missing-import]
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
-from app.core.security import require_permission, generate_temporary_password, get_password_hash
+from app.core.security import (
+    require_permission,
+    require_any_permission,
+    require_panel_member,
+    generate_temporary_password,
+    get_password_hash,
+)
 from app.core.permissions import (
     PERMISSION_DEFAULTS,
     resolve_permissions,
@@ -71,6 +77,7 @@ from app.schemas.cash_account import (
     CashAccountCreate,
     CashAccountUpdate,
     CashAccountResponse,
+    CashAccountOption,
     LedgerItem,
     LedgerSubItem,
     AccountLedgerResponse,
@@ -88,6 +95,7 @@ from app.schemas.invitation import InvitationCreate, InvitationResponse, Invitat
 from app.schemas.student import StudentResponse
 from app.schemas.teacher import (
     TeacherResponse,
+    TeacherDirectoryItem,
     TeacherUpdate,
     StaffCreate,
     StaffCreateResponse,
@@ -334,6 +342,25 @@ async def list_org_teachers(
     return result.scalars().all()
 
 
+@router.get(
+    "/teachers/directory",
+    response_model=list[TeacherDirectoryItem],
+    summary="Listar directorio básico de personal de la organización",
+)
+async def list_teachers_directory(
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_panel_member),
+):
+    """Lista los miembros de la organización con solo campos no sensibles para el panel."""
+    result = await db.execute(
+        select(Teacher)
+        .options(selectinload(Teacher.instruments))
+        .where(Teacher.organization_id == current_teacher.organization_id)
+        .order_by(Teacher.name)
+    )
+    return result.scalars().all()
+
+
 @router.post(
     "/teachers",
     response_model=StaffCreateResponse,
@@ -444,6 +471,14 @@ async def list_org_students(
     current_teacher: Teacher = Depends(require_permission("students.view_enrollment")),
 ):
     """Lista todos los alumnos de la organización."""
+    if current_teacher.role == "teacher":
+        if teacher_id is not None and teacher_id != current_teacher.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo podés ver tus propios alumnos.",
+            )
+        teacher_id = current_teacher.id
+
     if not current_teacher.organization_id:
         return []
 
@@ -918,7 +953,7 @@ async def revert_personnel_payment(
 async def get_billing_summary(
     teacher_id: int | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     """
     Devuelve un resumen por alumno activo: saldo total pendiente,
@@ -1077,7 +1112,7 @@ async def list_billing_periods(
     teacher_id:   int | None = Query(None),
     charge_type:  str | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     if not current_teacher.organization_id:
         return []
@@ -1641,7 +1676,7 @@ async def list_payments(
     from_date:         date | None = Query(None),
     to_date:           date | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     if not current_teacher.organization_id:
         return []
@@ -2112,6 +2147,7 @@ _PERMISSION_LABELS: dict[str, tuple[str, str]] = {
     "classes.delete":             ("Eliminar clases",          "Puede eliminar clases del calendario"),
     "finances.view_own":          ("Ver sus finanzas",         "Puede ver sus propias tarifas y resumen financiero"),
     "finances.view_all":          ("Ver finanzas globales",    "Puede ver las finanzas de todos los profesores"),
+    "finances.view_accounts":     ("Ver saldos y movimientos de cuentas", "Puede ver saldos, historial de cuentas de caja/banco y movimientos de capital"),
     "finances.manage_billing":    ("Gestionar facturación y cobros", "Puede generar cuotas, registrar cobros, condonar y anular pagos"),
     "finances.manage_payroll":    ("Gestionar liquidaciones de personal", "Puede calcular, generar, pagar y revertir liquidaciones de sueldos"),
     "finances.manage_expenses":   ("Gestionar gastos operativos", "Puede registrar, editar y eliminar gastos de la institución"),
@@ -2374,7 +2410,7 @@ async def create_branch(
 async def list_branches(
     include_inactive: bool = False,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_panel_member),
 ):
     if not current_teacher.organization_id:
         return []
@@ -2633,7 +2669,7 @@ async def _load_instruments_by_ids(db: AsyncSession, instrument_ids: list[int]) 
 async def list_branch_rooms(
     branch_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_panel_member),
 ):
     if not current_teacher.organization_id:
         return []
@@ -2656,7 +2692,7 @@ async def list_branch_rooms(
 )
 async def list_org_rooms(
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_panel_member),
 ):
     if not current_teacher.organization_id:
         return []
@@ -2892,7 +2928,7 @@ class ScheduleRoomAssign(BaseModel):
 )
 async def list_org_schedules(
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("org.manage_room_assignments")),
 ):
     if not current_teacher.organization_id:
         return []
@@ -4088,6 +4124,23 @@ async def _get_teacher_for_org(db: AsyncSession, teacher_id: int, org_id: int) -
     return teacher
 
 
+async def _get_staff_for_org(db: AsyncSession, teacher_id: int, org_id: int) -> Teacher:
+    """Verifica que teacher_id pertenece a la organización org_id (incluye no instructores e inactivos)."""
+    result = await db.execute(
+        select(Teacher).where(
+            Teacher.id == teacher_id,
+            Teacher.organization_id == org_id,
+        )
+    )
+    staff = result.scalar_one_or_none()
+    if not staff:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Miembro del personal no encontrado en tu organización.",
+        )
+    return staff
+
+
 # ────────────────────────────────────────────────────
 # GET /admin/teachers/{teacher_id}/availability
 # ────────────────────────────────────────────────────
@@ -4317,7 +4370,7 @@ async def list_availability(
     day: str | None = Query(None, description="Filtrar por día de la semana"),
     active_only: bool = Query(True, description="Solo bloques activos"),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_panel_member),
 ):
     """
     Lista disponibilidad de profesores con filtros opcionales.
@@ -4397,7 +4450,7 @@ async def preview_personnel_payment(
     if not current_teacher.organization_id:
         raise HTTPException(status_code=400, detail="Sin organización asociada.")
 
-    teacher = await _get_teacher_for_org(db, body.teacher_id, current_teacher.organization_id)
+    teacher = await _get_staff_for_org(db, body.teacher_id, current_teacher.organization_id)
 
     if body.period_from > body.period_to:
         raise HTTPException(status_code=400, detail="period_from debe ser anterior o igual a period_to.")
@@ -4433,7 +4486,7 @@ async def create_personnel_payment(
     if not current_teacher.organization_id:
         raise HTTPException(status_code=400, detail="Sin organización asociada.")
 
-    teacher = await _get_teacher_for_org(db, body.teacher_id, current_teacher.organization_id)
+    teacher = await _get_staff_for_org(db, body.teacher_id, current_teacher.organization_id)
 
     if body.period_from > body.period_to:
         raise HTTPException(status_code=400, detail="period_from debe ser anterior o igual a period_to.")
@@ -4527,7 +4580,7 @@ async def list_personnel_payments(
     from_date: date | None = Query(None, description="Filtrar period_from >= from_date"),
     to_date: date | None = Query(None, description="Filtrar period_to <= to_date"),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.manage_payroll")),
 ):
     if not current_teacher.organization_id:
         return []
@@ -4597,7 +4650,7 @@ async def update_personnel_payment(
         raise HTTPException(status_code=400, detail="period_from debe ser anterior o igual a period_to.")
 
     if recalculate:
-        teacher = await _get_teacher_for_org(db, payment.teacher_id, current_teacher.organization_id)
+        teacher = await _get_staff_for_org(db, payment.teacher_id, current_teacher.organization_id)
         calc = await calculate_teacher_payment(db, teacher, new_period_from, new_period_to)
         for field, value in calc.items():
             setattr(payment, field, value)
@@ -4734,12 +4787,12 @@ async def delete_personnel_payment(
 async def get_personnel_payment_audit(
     payment_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.manage_payroll")),
 ):
     """
     Devuelve el historial de auditoría de una liquidación (pagos y reversiones),
     ordenado cronológicamente por created_at ascendente.
-    Requiere permiso org.manage_users.
+    Requiere permiso finances.manage_payroll.
     """
     if not current_teacher.organization_id:
         raise HTTPException(status_code=400, detail="Sin organización asociada.")
@@ -4796,7 +4849,7 @@ async def get_personnel_payment_audit(
 async def personnel_payments_pending_alert(
     months_back: int = Query(3, description="Meses hacia atrás a revisar: 3, 6 o 12"),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.manage_payroll")),
 ):
     """
     Devuelve los teachers activos que tienen meses sin PersonnelPayment en la ventana
@@ -4993,7 +5046,7 @@ async def create_fee_discount(
 async def list_fee_discounts(
     enrollment_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     """Lista todos los descuentos de cuota de un enrollment, ordenados por fecha de vigencia."""
     if not current_teacher.organization_id:
@@ -5348,12 +5401,12 @@ async def revert_expense(
 async def get_expense_audit(
     expense_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     """
     Devuelve el historial de auditoría de un gasto operativo (pagos y reversiones),
     ordenado cronológicamente por created_at ascendente.
-    Requiere permiso org.manage_users.
+    Requiere permiso finances.view_all.
     """
     if not current_teacher.organization_id:
         raise HTTPException(status_code=400, detail="Sin organización asociada.")
@@ -5404,7 +5457,7 @@ async def list_expenses(
     from_date: datetime_date | None = Query(None),
     to_date: datetime_date | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     """Lista gastos operativos de la organización con filtros opcionales."""
     if not current_teacher.organization_id:
@@ -5595,7 +5648,7 @@ async def create_recurring_expense_template(
 async def list_recurring_expense_templates(
     active: bool | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("finances.manage_expenses")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     """Lista las plantillas de gastos recurrentes de la organización."""
     if not current_teacher.organization_id:
@@ -5798,13 +5851,41 @@ async def create_cash_account(
 
 
 @router.get(
+    "/cash-accounts/options",
+    response_model=list[CashAccountOption],
+    summary="Listar opciones de cuentas financieras sin saldos",
+)
+async def list_cash_account_options(
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(
+        require_any_permission(
+            "finances.view_accounts",
+            "finances.manage_billing",
+            "finances.manage_expenses",
+            "finances.manage_payroll",
+        )
+    ),
+):
+    """Lista cuentas de la organización con solo id, name y active para selectores."""
+    if not current_teacher.organization_id:
+        return []
+
+    result = await db.execute(
+        select(CashAccount)
+        .where(CashAccount.organization_id == current_teacher.organization_id)
+        .order_by(CashAccount.id)
+    )
+    return result.scalars().all()
+
+
+@router.get(
     "/cash-accounts",
     response_model=list[CashAccountResponse],
     summary="Listar cuentas de caja o banco",
 )
 async def list_cash_accounts(
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_accounts")),
 ):
     """Lista todas las cuentas (activas e inactivas) con su balance actual calculado."""
     if not current_teacher.organization_id:
@@ -5977,7 +6058,7 @@ async def get_cash_account_ledger(
     page: int = Query(1, ge=1, description="Número de página"),
     page_size: int = Query(25, ge=1, le=100, description="Cantidad de elementos por página"),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_accounts")),
 ):
     """
     Obtiene el estado de cuenta combinado y cronológico de una cuenta de caja o banco.
@@ -6395,7 +6476,7 @@ async def create_account_transfer(
 async def list_account_movements(
     account_id: int | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_accounts")),
 ):
     """Lista los movimientos de cuentas de la organización, con filtro opcional por account_id."""
     if not current_teacher.organization_id:
@@ -6494,7 +6575,7 @@ async def list_admin_enrollments(
     status: str | None = Query(None, alias="status"),
     instrument_id: int | None = Query(None),
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("finances.view_all")),
 ):
     """Lista inscripciones de la organización con filtros opcionales."""
     if not current_teacher.organization_id:
@@ -6920,6 +7001,14 @@ async def get_admin_agenda(
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(require_permission("students.view_enrollment")),
 ):
+    if current_teacher.role == "teacher":
+        if teacher_id is not None and teacher_id != current_teacher.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Solo podés ver tus propias clases.",
+            )
+        teacher_id = current_teacher.id
+
     if not current_teacher.organization_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Sin organización asociada.")
 
