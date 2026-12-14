@@ -131,6 +131,7 @@ class PaymentResponse(BaseModel):
     voided_at: datetime | None = None
     voided_by_teacher_name: str | None = None
     void_reason: str | None = None
+    created_by_teacher_name: str | None = None
     created_at: datetime
     updated_at: datetime
     billing_period: BillingPeriodResponse | None = None

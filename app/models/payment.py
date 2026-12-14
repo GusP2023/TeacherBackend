@@ -219,6 +219,13 @@ class Payment(Base, TimestampMixin):
         comment="Motivo de la anulación"
     )
 
+    created_by_teacher_id: Mapped[int | None] = mapped_column(
+        ForeignKey("teachers.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+        comment="Usuario autenticado que registró el cobro (NULL en pagos históricos)"
+    )
+
     # ========================================
     # RELACIONES
     # ========================================
@@ -243,6 +250,12 @@ class Payment(Base, TimestampMixin):
     )
 
     voided_by: Mapped["Teacher | None"] = relationship(
+        foreign_keys=[voided_by_teacher_id],
+        lazy="selectin"
+    )
+
+    created_by: Mapped["Teacher | None"] = relationship(
+        foreign_keys=[created_by_teacher_id],
         lazy="selectin"
     )
 

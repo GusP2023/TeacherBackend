@@ -1597,6 +1597,7 @@ async def create_payment(
         notes=data.notes,
         reference=data.reference,
         payment_batch_id=data.batch_id,
+        created_by_teacher_id=current_teacher.id,
     )
     payment.account = cash_account
     db.add(payment)
@@ -1658,6 +1659,7 @@ async def create_payment(
         voided_at=payment.voided_at,
         voided_by_teacher_name=None,
         void_reason=payment.void_reason,
+        created_by_teacher_name=current_teacher.name,
         created_at=payment.created_at,
         updated_at=payment.updated_at,
         billing_period=billing_period_response,
@@ -1726,6 +1728,7 @@ async def list_payments(
             voided_at=p.voided_at,
             voided_by_teacher_name=p.voided_by.name if p.voided_by else None,
             void_reason=p.void_reason,
+            created_by_teacher_name=p.created_by.name if p.created_by else None,
             created_at=p.created_at,
             updated_at=p.updated_at,
         ))
@@ -1829,6 +1832,7 @@ async def void_payment(
         voided_at=payment.voided_at,
         voided_by_teacher_name=current_teacher.name,
         void_reason=payment.void_reason,
+        created_by_teacher_name=payment.created_by.name if payment.created_by else None,
         created_at=payment.created_at,
         updated_at=payment.updated_at,
         billing_period=billing_period_response,
@@ -6115,6 +6119,7 @@ async def get_cash_account_ledger(
         .options(
             selectinload(Payment.enrollment).selectinload(Enrollment.student),
             selectinload(Payment.billing_period),
+            selectinload(Payment.created_by),
         )
         .where(
             Payment.account_id == account_id,
@@ -6189,6 +6194,7 @@ async def get_cash_account_ledger(
             "is_voided": p.voided_at is not None,
             "reason": p.void_reason if p.voided_at else None,
             "batch_id": p.payment_batch_id,
+            "created_by_name": p.created_by.name if p.created_by else None,
             "period_year": p.billing_period.period_year if p.billing_period else None,
             "period_month": p.billing_period.period_month if p.billing_period else None,
         })
@@ -6345,6 +6351,7 @@ async def get_cash_account_ledger(
             type=item["type"],
             description=item["description"],
             counterpart_name=item["counterpart_name"],
+            created_by_name=item.get("created_by_name"),
             amount=item["amount"],
             running_balance=item["running_balance"],
             is_voided=item.get("is_voided", False),
@@ -6361,6 +6368,7 @@ async def get_cash_account_ledger(
                     amount=si["amount"],
                     is_voided=si.get("is_voided", False),
                     reason=si.get("reason"),
+                    created_by_name=si.get("created_by_name"),
                 )
                 for si in item.get("sub_items", [])
             ] if item.get("group_count", 1) > 1 else None,

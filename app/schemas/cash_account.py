@@ -41,6 +41,7 @@ class LedgerSubItem(BaseModel):
     amount: Decimal
     is_voided: bool = False
     reason: str | None = None
+    created_by_name: str | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -49,6 +50,7 @@ class LedgerItem(BaseModel):
     type: str
     description: str | None = None
     counterpart_name: str | None = None
+    created_by_name: str | None = None
     amount: Decimal
     running_balance: Decimal
     is_voided: bool = False
