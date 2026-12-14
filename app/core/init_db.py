@@ -37,6 +37,7 @@ from pathlib import Path
 root_dir = Path(__file__).parent.parent.parent
 sys.path.insert(0, str(root_dir))
 
+from app.core.config import mask_database_url
 from app.core.database import engine
 from app.models import Base
 
@@ -55,7 +56,7 @@ async def init_db():
     """
     try:
         print("🔄 Creando tablas en la base de datos...")
-        print(f"📍 Conectando a: {engine.url}")
+        print(f"📍 Conectando a: {mask_database_url(engine.url.render_as_string(hide_password=False))}")
         
         # Crear todas las tablas (async)
         async with engine.begin() as conn:

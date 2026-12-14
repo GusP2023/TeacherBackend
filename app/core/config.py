@@ -136,5 +136,13 @@ class Settings(BaseSettings):
 # Instancia global de configuración
 settings = Settings()
 
-# Debug: imprimir DATABASE_URL para verificar
-print(f"[CONFIG] DATABASE_URL: {settings.DATABASE_URL}")
+
+
+def mask_database_url(url: str) -> str:
+    """Devuelve solo host[:puerto]/base de datos, sin usuario, contraseña ni query."""
+    try:
+        rest = url.split("://", 1)[-1]
+        rest = rest.rpartition("@")[2]  # descarta credenciales (la clave puede contener '@')
+        return rest.split("?", 1)[0]
+    except Exception:
+        return "<oculto>"

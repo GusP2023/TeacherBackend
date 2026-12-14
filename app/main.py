@@ -41,7 +41,7 @@ class WsTokenFilter(logging.Filter):
 for logger_name in ["uvicorn.access", "uvicorn.error", "websockets.server", "gunicorn.access"]:
     logging.getLogger(logger_name).addFilter(WsTokenFilter())
 
-from app.core.config import settings
+from app.core.config import settings, mask_database_url
 from app.core.scheduler import start_scheduler, shutdown_scheduler, check_and_run_missed_job
 from app.core.security import should_refresh_token, refresh_access_token
 
@@ -204,7 +204,7 @@ app.add_middleware(TokenRefreshMiddleware)
 async def startup_event():
     print(">> Iniciando ProfesorSYS API...")
     print(f">> Entorno: {settings.ENVIRONMENT}")
-    print(f">> Base de datos: {settings.DATABASE_URL.split('@')[1]}")
+    print(f">> Base de datos: {mask_database_url(settings.DATABASE_URL)}")
 
     # Validación crítica: SECRET_KEY en producción
     if settings.ENVIRONMENT == "production":
