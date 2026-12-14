@@ -146,7 +146,7 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "finances.view_all":              True,
         "finances.view_accounts":         False,
         "finances.manage_billing":        True,
-        "finances.manage_payroll":        True,
+        "finances.manage_payroll":        False,
         "finances.manage_expenses":       True,
         "finances.manage_accounts":       False,
         "finances.manage_discounts":      True,
@@ -159,7 +159,7 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "org.manage_events":              True,
         "org.manage_availability":        True,
         "org.manage_room_assignments":    True,
-        "org.manage_organization":        True,
+        "org.manage_organization":        False,
     },
 }
 

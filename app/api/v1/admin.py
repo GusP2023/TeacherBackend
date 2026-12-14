@@ -2661,6 +2661,36 @@ async def _load_instruments_by_ids(db: AsyncSession, instrument_ids: list[int]) 
     return list(instruments)
 
 
+async def _list_org_rooms_filtered(
+    db: AsyncSession,
+    current_teacher: Teacher,
+    include_inactive: bool,
+    branch_id: Optional[int] = None,
+) -> list[RoomResponse]:
+    if not current_teacher.organization_id:
+        return []
+
+    can_manage_branches = resolve_permissions(
+        current_teacher.role,
+        current_teacher.organization_id,
+        current_teacher.custom_permissions,
+    ).get("org.manage_branches", False)
+
+    conditions = [Room.organization_id == current_teacher.organization_id]
+    if branch_id is not None:
+        conditions.append(Room.branch_id == branch_id)
+    if not (include_inactive and can_manage_branches):
+        conditions.append(Room.active.is_(True))
+
+    result = await db.execute(
+        select(Room)
+        .options(selectinload(Room.instruments))
+        .where(*conditions)
+        .order_by(Room.name)
+    )
+    return [_build_room_response(room) for room in result.scalars().all()]
+
+
 @router.get(
     "/branches/{branch_id}/rooms",
     response_model=list[RoomResponse],
@@ -2668,21 +2698,16 @@ async def _load_instruments_by_ids(db: AsyncSession, instrument_ids: list[int]) 
 )
 async def list_branch_rooms(
     branch_id: int,
+    include_inactive: bool = False,
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(require_panel_member),
 ):
-    if not current_teacher.organization_id:
-        return []
-
-    result = await db.execute(
-        select(Room).options(selectinload(Room.instruments)).where(
-            Room.branch_id == branch_id,
-            Room.organization_id == current_teacher.organization_id,
-            Room.active.is_(True),
-        ).order_by(Room.name)
+    return await _list_org_rooms_filtered(
+        db=db,
+        current_teacher=current_teacher,
+        include_inactive=include_inactive,
+        branch_id=branch_id,
     )
-    rooms = result.scalars().all()
-    return [_build_room_response(room) for room in rooms]
 
 
 @router.get(
@@ -2691,20 +2716,15 @@ async def list_branch_rooms(
     summary="Listar todas las salas de la organización",
 )
 async def list_org_rooms(
+    include_inactive: bool = False,
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(require_panel_member),
 ):
-    if not current_teacher.organization_id:
-        return []
-
-    result = await db.execute(
-        select(Room).options(selectinload(Room.instruments)).where(
-            Room.organization_id == current_teacher.organization_id,
-            Room.active.is_(True),
-        ).order_by(Room.name)
+    return await _list_org_rooms_filtered(
+        db=db,
+        current_teacher=current_teacher,
+        include_inactive=include_inactive,
     )
-    rooms = result.scalars().all()
-    return [_build_room_response(room) for room in rooms]
 
 
 @router.patch(
