@@ -40,6 +40,7 @@ from app.core.database import get_db
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
 from app.core.security import (
+    require_role,
     require_permission,
     require_any_permission,
     require_panel_member,
@@ -61,6 +62,7 @@ from app.models.student import Student
 from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
 from app.models.enrollment import Enrollment, EnrollmentStatus, EnrollmentLevel
+from app.models.enrollment_note import EnrollmentNote
 from app.models.billing_period import BillingPeriod, BillingPeriodStatus
 from app.models.payment import Payment, PaymentConcept, PaymentMethod
 from app.services import credit_service
@@ -545,6 +547,64 @@ async def list_org_students(
     ]
 
 
+TEACHER_DELETION_BLOCKER_LABELS: list[tuple[str, str]] = [
+    ("students", "Alumnos"),
+    ("enrollments", "Inscripciones"),
+    ("schedules", "Horarios"),
+    ("classes", "Clases"),
+    ("enrollment_notes", "Notas de inscripción"),
+    ("event_teachers", "Eventos asignados"),
+    ("events", "Eventos creados"),
+    ("invitations", "Invitaciones enviadas"),
+    ("personnel_payments", "Pagos de personal"),
+    ("payments", "Cobros registrados o anulados"),
+    ("account_movements", "Movimientos de cuenta"),
+    ("expense_audit", "Auditoría de gastos"),
+    ("personnel_payment_audit", "Auditoría de pagos de personal"),
+    ("credit_transactions", "Movimientos de créditos"),
+    ("billing_periods", "Cuotas exoneradas"),
+]
+
+
+async def _get_teacher_deletion_blockers(
+    db: AsyncSession,
+    teacher_id: int,
+) -> list[dict[str, str | int]]:
+    """
+    Cuenta en una sola consulta todas las referencias que bloquean la eliminación
+    de un usuario y devuelve únicamente aquellas con conteo > 0.
+    """
+    stmt = select(
+        select(func.count()).select_from(Student).where(Student.teacher_id == teacher_id).scalar_subquery().label("students"),
+        select(func.count()).select_from(Enrollment).where(Enrollment.teacher_id == teacher_id).scalar_subquery().label("enrollments"),
+        select(func.count()).select_from(Schedule).where(Schedule.teacher_id == teacher_id).scalar_subquery().label("schedules"),
+        select(func.count()).select_from(Class).where(Class.teacher_id == teacher_id).scalar_subquery().label("classes"),
+        select(func.count()).select_from(EnrollmentNote).where(EnrollmentNote.teacher_id == teacher_id).scalar_subquery().label("enrollment_notes"),
+        select(func.count()).select_from(event_teachers).where(event_teachers.c.teacher_id == teacher_id).scalar_subquery().label("event_teachers"),
+        select(func.count()).select_from(Event).where(Event.created_by_id == teacher_id).scalar_subquery().label("events"),
+        select(func.count()).select_from(Invitation).where(Invitation.invited_by_id == teacher_id).scalar_subquery().label("invitations"),
+        select(func.count()).select_from(PersonnelPayment).where(PersonnelPayment.teacher_id == teacher_id).scalar_subquery().label("personnel_payments"),
+        select(func.count()).select_from(Payment).where(
+            or_(
+                Payment.created_by_teacher_id == teacher_id,
+                Payment.voided_by_teacher_id == teacher_id,
+            )
+        ).scalar_subquery().label("payments"),
+        select(func.count()).select_from(AccountMovement).where(AccountMovement.created_by_teacher_id == teacher_id).scalar_subquery().label("account_movements"),
+        select(func.count()).select_from(ExpenseAudit).where(ExpenseAudit.performed_by_teacher_id == teacher_id).scalar_subquery().label("expense_audit"),
+        select(func.count()).select_from(PersonnelPaymentAudit).where(PersonnelPaymentAudit.performed_by_teacher_id == teacher_id).scalar_subquery().label("personnel_payment_audit"),
+        select(func.count()).select_from(CreditTransaction).where(CreditTransaction.created_by == teacher_id).scalar_subquery().label("credit_transactions"),
+        select(func.count()).select_from(BillingPeriod).where(BillingPeriod.waived_by_teacher_id == teacher_id).scalar_subquery().label("billing_periods"),
+    )
+    result = await db.execute(stmt)
+    counts = result.mappings().one()
+    return [
+        {"key": key, "label": label, "count": int(counts[key])}
+        for key, label in TEACHER_DELETION_BLOCKER_LABELS
+        if int(counts.get(key) or 0) > 0
+    ]
+
+
 class TeacherAdminUpdate(BaseModel):
     role: str | None = None
     active: bool | None = None
@@ -556,6 +616,7 @@ class TeacherAdminUpdate(BaseModel):
     summary="Cambiar rol o desactivar un teacher de la organización",
 )
 async def update_org_teacher(
+    request: Request,
     teacher_id: int,
     data: TeacherAdminUpdate,
     db: AsyncSession = Depends(get_db),
@@ -590,7 +651,19 @@ async def update_org_teacher(
             detail="Teacher no encontrado en tu organización.",
         )
 
-    if data.active is False and target.role == "org_admin":
+    if data.role is not None and data.role not in VALID_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Rol inválido. Opciones válidas: {', '.join(VALID_ROLES)}",
+        )
+
+    deactivating_admin = data.active is False and target.role == "org_admin"
+    demoting_admin = (
+        data.role is not None
+        and data.role != "org_admin"
+        and target.role == "org_admin"
+    )
+    if deactivating_admin or demoting_admin:
         other_admins_result = await db.execute(
             select(func.count(Teacher.id)).where(
                 Teacher.organization_id == current_teacher.organization_id,
@@ -600,17 +673,20 @@ async def update_org_teacher(
             )
         )
         if (other_admins_result.scalar_one() or 0) == 0:
+            detail_msg = (
+                "No se puede cambiar el rol del último administrador activo de la institución."
+                if demoting_admin
+                else "No se puede desactivar al último administrador de la institución."
+            )
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No se puede desactivar al último administrador de la institución.",
+                detail=detail_msg,
             )
 
+    old_role = target.role
+    old_active = target.active
+
     if data.role is not None:
-        if data.role not in VALID_ROLES:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Rol inválido. Opciones válidas: {', '.join(VALID_ROLES)}",
-            )
         target.role = data.role
 
     if data.active is not None:
@@ -618,7 +694,145 @@ async def update_org_teacher(
 
     await db.commit()
     await db.refresh(target)
+
+    admin_id = current_teacher.id
+    organization_id = current_teacher.organization_id
+    target_id = target.id
+
+    if data.role is not None and target.role != old_role:
+        try:
+            await log_event(
+                db,
+                request,
+                action=Actions.TEACHER_ROLE_CHANGED,
+                teacher_id=admin_id,
+                resource="teacher",
+                resource_id=target_id,
+                detail=f"admin_id={admin_id}, target_teacher_id={target_id}, old_role={old_role}, new_role={target.role}, organization_id={organization_id}",
+            )
+        except Exception:
+            pass
+
+    if data.active is not None and target.active != old_active:
+        try:
+            await log_event(
+                db,
+                request,
+                action=Actions.TEACHER_ACTIVATED if target.active else Actions.TEACHER_DEACTIVATED,
+                teacher_id=admin_id,
+                resource="teacher",
+                resource_id=target_id,
+                detail=f"admin_id={admin_id}, target_teacher_id={target_id}, active={target.active}, organization_id={organization_id}",
+            )
+        except Exception:
+            pass
+
     return target
+
+
+@router.delete(
+    "/teachers/{teacher_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Eliminar un usuario sin historial de la organización",
+)
+async def delete_org_teacher(
+    request: Request,
+    teacher_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_role("org_admin")),
+):
+    """
+    Elimina permanentemente un usuario de la organización únicamente si no tiene
+    historial académico, financiero ni de auditoría.
+
+    Solo accesible por org_admin. No permite auto-eliminación ni eliminación de
+    otros org_admin (deben degradarse primero).
+    """
+    if current_teacher.role != "org_admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Solo un administrador principal puede eliminar usuarios.",
+        )
+
+    if not current_teacher.organization_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tu cuenta no está asociada a ninguna organización.",
+        )
+
+    if teacher_id == current_teacher.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No podés eliminar tu propia cuenta.",
+        )
+
+    result = await db.execute(
+        select(Teacher).where(
+            Teacher.id == teacher_id,
+            Teacher.organization_id == current_teacher.organization_id,
+        )
+    )
+    target = result.scalar_one_or_none()
+    if not target:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Usuario no encontrado en tu organización.",
+        )
+
+    if target.role == "org_admin":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No se puede eliminar un administrador. Cambiá su rol primero.",
+        )
+
+    blockers = await _get_teacher_deletion_blockers(db, target.id)
+    if blockers:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Este usuario tiene historial y no se puede eliminar. Podés desactivarlo.",
+                "references": blockers,
+            },
+        )
+
+    admin_id = current_teacher.id
+    organization_id = current_teacher.organization_id
+    target_id = target.id
+    target_email = target.email
+    target_role = target.role
+
+    try:
+        await db.execute(
+            delete(Teacher).where(
+                Teacher.id == target_id,
+                Teacher.organization_id == organization_id,
+            )
+        )
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "message": "Este usuario tiene historial y no se puede eliminar. Podés desactivarlo.",
+                "references": [],
+            },
+        )
+
+    try:
+        await log_event(
+            db,
+            request,
+            action=Actions.TEACHER_DELETED,
+            teacher_id=admin_id,
+            resource="teacher",
+            resource_id=target_id,
+            detail=f"teacher_id={target_id}, email={target_email}, role={target_role}, organization_id={organization_id}",
+        )
+    except Exception:
+        pass
+
+    return None
 
 
 # Admin: actualizar perfil de otro teacher (campos personales)
