@@ -16,7 +16,7 @@ TOKEN JWT:
 - Expira en 30 días (configurable en .env)
 - Contiene: teacher_id, email, exp (fecha expiración)
 """
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, EmailStr, Field, field_validator
 
 
 class Login(BaseModel):
@@ -34,6 +34,13 @@ class Login(BaseModel):
     """
     email: EmailStr
     password: str = Field(..., min_length=8)
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+        return value
 
 
 class Token(BaseModel):

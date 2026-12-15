@@ -1,5 +1,7 @@
 """Tests unitarios con mocks para DELETE /admin/teachers/{teacher_id} y PATCH /admin/teachers/{teacher_id}."""
 
+from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -17,11 +19,13 @@ from app.api.v1.admin import (  # noqa: E402
     TEACHER_DELETION_BLOCKER_LABELS,
     TeacherAdminUpdate,
     _get_teacher_deletion_blockers,
+    admin_update_teacher_profile,
     delete_org_teacher,
     router,
     update_org_teacher,
 )
 from app.core.logging import Actions  # noqa: E402
+from app.schemas.teacher import TeacherUpdate  # noqa: E402
 
 
 def _zero_counts(**overrides: int) -> dict[str, int]:
@@ -167,7 +171,8 @@ class DeleteTeacherTests(unittest.IsolatedAsyncioTestCase):
         db = _FakeDB([
             _FakeResult(scalar=target),
             _FakeResult(mapping=_zero_counts(
-                payments=5,
+                payments_created=5,
+                payments_voided=1,
                 personnel_payments=2,
                 account_movements=7,
                 expense_audit=1,
@@ -186,7 +191,8 @@ class DeleteTeacherTests(unittest.IsolatedAsyncioTestCase):
             refs,
             {
                 "personnel_payments": 2,
-                "payments": 5,
+                "payments_created": 5,
+                "payments_voided": 1,
                 "account_movements": 7,
                 "expense_audit": 1,
                 "personnel_payment_audit": 3,
@@ -195,6 +201,87 @@ class DeleteTeacherTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.assertEqual(db.commit_called, 0)
+
+    async def test_delete_409_includes_resolvable_and_hint_for_every_key(self) -> None:
+        admin = _make_teacher(1, role="org_admin")
+        target = _make_teacher(4, role="teacher")
+        all_ones = {key: 1 for key, _ in TEACHER_DELETION_BLOCKER_LABELS}
+        db = _FakeDB([
+            _FakeResult(scalar=target),
+            _FakeResult(mapping=all_ones),
+        ])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await delete_org_teacher(request=_make_request(), teacher_id=4, db=db, current_teacher=admin)
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        refs = {r["key"]: r for r in ctx.exception.detail["references"]}
+        self.assertEqual(set(refs.keys()), set(all_ones.keys()))
+
+        expected_resolvable_true = {
+            "students",
+            "enrollments",
+            "schedules",
+            "enrollment_notes",
+            "event_teachers",
+            "events",
+            "invitations",
+            "personnel_payments",
+        }
+        expected_resolvable_false = {
+            "classes",
+            "payments_created",
+            "payments_voided",
+            "account_movements",
+            "expense_audit",
+            "personnel_payment_audit",
+            "credit_transactions",
+            "billing_periods",
+        }
+
+        for key, ref in refs.items():
+            self.assertIsInstance(ref["resolvable"], bool)
+            self.assertIsInstance(ref["hint"], str)
+            self.assertTrue(ref["hint"].strip())
+            if key in expected_resolvable_true:
+                self.assertTrue(ref["resolvable"], f"{key} should be resolvable")
+            else:
+                self.assertIn(key, expected_resolvable_false)
+                self.assertFalse(ref["resolvable"], f"{key} should not be resolvable")
+
+        # Verify updated non-technical labels & hints (8d)
+        self.assertEqual(refs["classes"]["hint"], "Es el historial de clases de esta persona y no se puede eliminar. Desactivala.")
+        for key in ("students", "enrollments", "schedules"):
+            self.assertEqual(
+                refs[key]["hint"],
+                "Reasigná cada inscripción a otro profesor desde Alumnos (Editar inscripción) o desactivá a esta persona.",
+            )
+        self.assertEqual(refs["personnel_payment_audit"]["label"], "Pagos o reversiones de nómina realizados por esta persona")
+        self.assertEqual(refs["expense_audit"]["label"], "Pagos o reversiones de gastos realizados por esta persona")
+        self.assertEqual(refs["account_movements"]["label"], "Movimientos de caja registrados por esta persona")
+        self.assertEqual(refs["payments_created"]["label"], "Cobros registrados por esta persona")
+        self.assertEqual(refs["payments_voided"]["label"], "Cobros anulados por esta persona")
+
+    async def test_delete_409_mixed_resolvable_and_non_resolvable(self) -> None:
+        admin = _make_teacher(1, role="org_admin")
+        target = _make_teacher(5, role="teacher")
+        db = _FakeDB([
+            _FakeResult(scalar=target),
+            _FakeResult(mapping=_zero_counts(personnel_payments=1, students=2, payments_created=3, classes=4)),
+        ])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await delete_org_teacher(request=_make_request(), teacher_id=5, db=db, current_teacher=admin)
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        refs = {r["key"]: r for r in ctx.exception.detail["references"]}
+        self.assertEqual(set(refs.keys()), {"personnel_payments", "students", "payments_created", "classes"})
+        self.assertTrue(refs["personnel_payments"]["resolvable"])
+        self.assertIn("Finanzas", refs["personnel_payments"]["hint"])
+        self.assertTrue(refs["students"]["resolvable"])
+        self.assertFalse(refs["classes"]["resolvable"])
+        self.assertFalse(refs["payments_created"]["resolvable"])
+        self.assertIn("histórico", refs["payments_created"]["hint"].lower())
 
     async def test_non_blocking_tables_are_not_queried_as_blockers(self) -> None:
         db = _FakeDB([_FakeResult(mapping=_zero_counts())])
@@ -363,6 +450,154 @@ class PatchTeacherAdminFixesTests(unittest.IsolatedAsyncioTestCase):
 
         actions2 = [call.kwargs["action"] for call in mock_log2.await_args_list]
         self.assertEqual(actions2, [Actions.TEACHER_ACTIVATED])
+
+
+def _make_full_teacher(
+    tid: int = 2,
+    *,
+    email: str = "profe@escuela.com",
+    role: str = "teacher",
+    organization_id: int = 10,
+    active: bool = True,
+) -> SimpleNamespace:
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    return SimpleNamespace(
+        id=tid,
+        email=email,
+        name=f"User {tid}",
+        phone=None,
+        birthdate=None,
+        bio=None,
+        avatar_url=None,
+        tariff_individual=Decimal("50.00"),
+        tariff_group=Decimal("30.00"),
+        active=active,
+        is_instructor=True,
+        created_at=now,
+        updated_at=now,
+        role=role,
+        organization_id=organization_id,
+        instruments=[],
+        permissions={},
+        custom_permissions=None,
+        payment_mode="per_class",
+        monthly_salary=None,
+        must_change_password=False,
+    )
+
+
+class AdminEditTeacherEmailTests(unittest.IsolatedAsyncioTestCase):
+    async def test_email_uppercase_and_spaces_normalized_and_logged(self) -> None:
+        admin = _make_full_teacher(1, email="admin@escuela.com", role="org_admin")
+        target = _make_full_teacher(2, email="viejo@escuela.com", role="teacher")
+        updated_teacher = _make_full_teacher(2, email="nuevo@escuela.com", role="teacher")
+        db = _FakeDB([
+            _FakeResult(scalar=target),
+            _FakeResult(scalar=None),  # no duplicate
+        ])
+        req = _make_request()
+
+        payload = TeacherUpdate(email="  Nuevo@Escuela.COM  ")
+        self.assertEqual(payload.email, "nuevo@escuela.com")
+
+        with (
+            patch("app.api.v1.admin.teacher_crud.update", new_callable=AsyncMock, return_value=updated_teacher) as mock_update,
+            patch("app.api.v1.admin.log_event", new_callable=AsyncMock) as mock_log,
+        ):
+            res = await admin_update_teacher_profile(
+                request=req,
+                teacher_id=2,
+                data=payload,
+                db=db,
+                current_teacher=admin,
+            )
+
+        self.assertEqual(res.email, "nuevo@escuela.com")
+        passed_data = mock_update.await_args.kwargs["teacher_data"]
+        self.assertEqual(passed_data.email, "nuevo@escuela.com")
+        mock_log.assert_awaited_once()
+        log_kwargs = mock_log.await_args.kwargs
+        self.assertEqual(log_kwargs["action"], Actions.TEACHER_EMAIL_CHANGED)
+        self.assertIn("old_email=viejo@escuela.com", log_kwargs["detail"])
+        self.assertIn("new_email=nuevo@escuela.com", log_kwargs["detail"])
+
+    async def test_duplicate_email_returns_409(self) -> None:
+        admin = _make_full_teacher(1, email="admin@escuela.com", role="org_admin")
+        target = _make_full_teacher(2, email="viejo@escuela.com", role="teacher")
+        db = _FakeDB([
+            _FakeResult(scalar=target),
+            _FakeResult(scalar=99),  # duplicate found
+        ])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await admin_update_teacher_profile(
+                request=_make_request(),
+                teacher_id=2,
+                data=TeacherUpdate(email="OTRO@escuela.com"),
+                db=db,
+                current_teacher=admin,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.detail, "Ese email ya está en uso.")
+
+    async def test_integrity_error_on_email_update_returns_409_not_500(self) -> None:
+        admin = _make_full_teacher(1, email="admin@escuela.com", role="org_admin")
+        target = _make_full_teacher(2, email="viejo@escuela.com", role="teacher")
+        db = _FakeDB([
+            _FakeResult(scalar=target),
+            _FakeResult(scalar=None),
+        ])
+
+        with patch(
+            "app.api.v1.admin.teacher_crud.update",
+            new_callable=AsyncMock,
+            side_effect=IntegrityError("UPDATE", {}, Exception("unique violation")),
+        ):
+            with self.assertRaises(HTTPException) as ctx:
+                await admin_update_teacher_profile(
+                    request=_make_request(),
+                    teacher_id=2,
+                    data=TeacherUpdate(email="nuevo@escuela.com"),
+                    db=db,
+                    current_teacher=admin,
+                )
+
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(ctx.exception.detail, "Ese email ya está en uso.")
+        self.assertEqual(db.rollback_called, 1)
+
+    async def test_non_org_admin_cannot_change_another_users_email(self) -> None:
+        non_admin = _make_full_teacher(1, email="sec@escuela.com", role="administrative")
+        target = _make_full_teacher(2, email="viejo@escuela.com", role="teacher")
+        db = _FakeDB([_FakeResult(scalar=target)])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await admin_update_teacher_profile(
+                request=_make_request(),
+                teacher_id=2,
+                data=TeacherUpdate(email="nuevo@escuela.com"),
+                db=db,
+                current_teacher=non_admin,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 403)
+
+    async def test_org_admin_cannot_change_another_org_admins_email(self) -> None:
+        admin = _make_full_teacher(1, email="admin1@escuela.com", role="org_admin")
+        other_admin = _make_full_teacher(2, email="admin2@escuela.com", role="org_admin")
+        db = _FakeDB([_FakeResult(scalar=other_admin)])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await admin_update_teacher_profile(
+                request=_make_request(),
+                teacher_id=2,
+                data=TeacherUpdate(email="nuevo@escuela.com"),
+                db=db,
+                current_teacher=admin,
+            )
+
+        self.assertEqual(ctx.exception.status_code, 403)
 
 
 if __name__ == "__main__":

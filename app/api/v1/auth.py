@@ -36,9 +36,10 @@ async def login(
     Login endpoint con rate limiting (10 intentos/min por IP).
     Registra en security_logs tanto éxitos como fallos.
     """
+    normalized_email = credentials.email.strip().lower()
     teacher_obj = await teacher.authenticate(
         db,
-        email=credentials.email,
+        email=normalized_email,
         password=credentials.password
     )
 
@@ -105,19 +106,23 @@ async def register(
     Raises:
         400: Si el email ya está registrado
     """
-    # Verificar email único
-    existing_teacher = await teacher.get_by_email(db, email=teacher_data.email)
+    # Verificar email único (normalizado a minúsculas)
+    normalized_email = teacher_data.email.strip().lower()
+    existing_teacher = await teacher.get_by_email(db, email=normalized_email)
     if existing_teacher:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"El email {teacher_data.email} ya está registrado",
+            detail=f"El email {normalized_email} ya está registrado",
         )
 
     # 1. Crear la organización
     org = await org_crud.create(db, OrganizationCreate(name=org_name))
 
     # 2. Crear el teacher como org_admin de esa organización
-    new_teacher = await teacher.create(db, teacher_data)
+    new_teacher = await teacher.create(
+        db,
+        teacher_data.model_copy(update={"email": normalized_email}),
+    )
 
     # 3. Asociar teacher → organización con rol org_admin
     new_teacher.organization_id = org.id
@@ -204,18 +209,19 @@ async def accept_invite(
         )
 
     # Verificar que el email coincida con el de la invitación (sin distinguir mayúsculas)
-    if data.email.strip().lower() != (invitation.email or "").strip().lower():
+    normalized_email = data.email.strip().lower()
+    if normalized_email != (invitation.email or "").strip().lower():
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Este código fue emitido para otro email. Pedile a tu institución que lo corrija.",
         )
 
     # Verificar que el email elegido por el profesor no tenga cuenta
-    existing = await teacher.get_by_email(db, email=data.email)
+    existing = await teacher.get_by_email(db, email=normalized_email)
     if existing:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"El email {data.email} ya está registrado. Usa otro email.",
+            detail=f"El email {normalized_email} ya está registrado. Usa otro email.",
         )
 
     resolved_name = (data.name or "").strip() or (invitation.name or "").strip()
@@ -254,7 +260,7 @@ async def accept_invite(
 
         # La ficha de remuneración sale de la invitación (se ignoran tariff_* del body)
         teacher_data = TeacherCreate(
-            email=data.email,
+            email=normalized_email,
             name=resolved_name,
             phone=data.phone,
             password=data.password,
@@ -379,8 +385,8 @@ async def refresh_token(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-        # Crear nuevo token con 30 días de validez (siempre refrescar)
-        new_token = create_access_token({"sub": email})
+        # Crear nuevo token con 30 días de validez manteniendo el email guardado en sub
+        new_token = create_access_token({"sub": teacher_obj.email})
         return Token(access_token=new_token, token_type="bearer")
         
     except JWTError as e:

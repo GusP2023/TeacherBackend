@@ -5,7 +5,7 @@ CRUD operations for Teacher model
 from decimal import Decimal, InvalidOperation
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from app.models.teacher import Teacher
 from app.schemas.teacher import TeacherCreate, TeacherUpdate
 from app.core.security import verify_password, get_password_hash
@@ -85,7 +85,7 @@ async def get(db: AsyncSession, teacher_id: int) -> Teacher | None:
 
 async def get_by_email(db: AsyncSession, email: str) -> Teacher | None:
     """
-    Obtener un profesor por email
+    Obtener un profesor por email (sin distinguir mayúsculas/minúsculas).
     
     Args:
         db: Sesión de base de datos
@@ -94,8 +94,9 @@ async def get_by_email(db: AsyncSession, email: str) -> Teacher | None:
     Returns:
         Teacher si existe, None si no
     """
+    normalized_email = email.strip().lower()
     result = await db.execute(
-        select(Teacher).where(Teacher.email == email)
+        select(Teacher).where(func.lower(Teacher.email) == normalized_email)
     )
     return result.scalar_one_or_none()
 
@@ -116,8 +117,10 @@ async def create(
     Returns:
         Teacher creado con id asignado
     """
-    # Hashear el password antes de guardar
+    # Hashear el password antes de guardar y normalizar email a minúsculas
     teacher_dict = teacher_data.model_dump()
+    if "email" in teacher_dict and isinstance(teacher_dict["email"], str):
+        teacher_dict["email"] = teacher_dict["email"].strip().lower()
     teacher_dict['password_hash'] = get_password_hash(teacher_dict.pop('password'))
     
     # Crear el objeto Teacher
@@ -160,6 +163,9 @@ async def update(
     
     # Actualizar solo campos que no sean None
     update_data = teacher_data.model_dump(exclude_unset=True)
+
+    if 'email' in update_data and isinstance(update_data['email'], str):
+        update_data['email'] = update_data['email'].strip().lower()
     
     # Si se actualiza el password, hashearlo
     if 'password' in update_data:
@@ -190,8 +196,8 @@ async def authenticate(
     Returns:
         Teacher si las credenciales son correctas, None si no
     """
-    # Buscar profesor por email
-    teacher = await get_by_email(db, email)
+    # Buscar profesor por email (normalizado)
+    teacher = await get_by_email(db, email.strip().lower())
     
     if not teacher:
         return None

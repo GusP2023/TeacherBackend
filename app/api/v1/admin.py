@@ -547,32 +547,43 @@ async def list_org_students(
     ]
 
 
+_HINT_ACADEMIC_REASSIGN = "Reasigná cada inscripción a otro profesor desde Alumnos (Editar inscripción) o desactivá a esta persona."
+_HINT_CLASSES = "Es el historial de clases de esta persona y no se puede eliminar. Desactivala."
+_HINT_HISTORICAL = "Es un registro histórico y no se puede eliminar. Desactivá a esta persona."
+
+# (key, label, resolvable, hint)
+TEACHER_DELETION_BLOCKERS_META: list[tuple[str, str, bool, str]] = [
+    ("students", "Alumnos", True, _HINT_ACADEMIC_REASSIGN),
+    ("enrollments", "Inscripciones", True, _HINT_ACADEMIC_REASSIGN),
+    ("schedules", "Horarios", True, _HINT_ACADEMIC_REASSIGN),
+    ("classes", "Clases", False, _HINT_CLASSES),
+    ("enrollment_notes", "Notas de inscripción", True, _HINT_ACADEMIC_REASSIGN),
+    ("event_teachers", "Eventos asignados", True, "Quitá a esta persona de los eventos asignados desde Agenda, o desactivala."),
+    ("events", "Eventos creados", True, "Eliminá los eventos creados por esta persona desde Agenda, o desactivala."),
+    ("invitations", "Invitaciones enviadas", True, "Revocá las invitaciones pendientes desde Profesores → Invitaciones, o desactivá a esta persona."),
+    ("personnel_payments", "Pagos de personal", True, "Eliminá las liquidaciones pendientes desde Finanzas → Personal (si está pagada, revertila a pendiente primero)."),
+    ("payments_created", "Cobros registrados por esta persona", False, _HINT_HISTORICAL),
+    ("payments_voided", "Cobros anulados por esta persona", False, _HINT_HISTORICAL),
+    ("account_movements", "Movimientos de caja registrados por esta persona", False, _HINT_HISTORICAL),
+    ("expense_audit", "Pagos o reversiones de gastos realizados por esta persona", False, _HINT_HISTORICAL),
+    ("personnel_payment_audit", "Pagos o reversiones de nómina realizados por esta persona", False, _HINT_HISTORICAL),
+    ("credit_transactions", "Movimientos de créditos", False, _HINT_HISTORICAL),
+    ("billing_periods", "Cuotas exoneradas", False, _HINT_HISTORICAL),
+]
+
 TEACHER_DELETION_BLOCKER_LABELS: list[tuple[str, str]] = [
-    ("students", "Alumnos"),
-    ("enrollments", "Inscripciones"),
-    ("schedules", "Horarios"),
-    ("classes", "Clases"),
-    ("enrollment_notes", "Notas de inscripción"),
-    ("event_teachers", "Eventos asignados"),
-    ("events", "Eventos creados"),
-    ("invitations", "Invitaciones enviadas"),
-    ("personnel_payments", "Pagos de personal"),
-    ("payments", "Cobros registrados o anulados"),
-    ("account_movements", "Movimientos de cuenta"),
-    ("expense_audit", "Auditoría de gastos"),
-    ("personnel_payment_audit", "Auditoría de pagos de personal"),
-    ("credit_transactions", "Movimientos de créditos"),
-    ("billing_periods", "Cuotas exoneradas"),
+    (key, label) for key, label, _, _ in TEACHER_DELETION_BLOCKERS_META
 ]
 
 
 async def _get_teacher_deletion_blockers(
     db: AsyncSession,
     teacher_id: int,
-) -> list[dict[str, str | int]]:
+) -> list[dict[str, str | int | bool]]:
     """
     Cuenta en una sola consulta todas las referencias que bloquean la eliminación
-    de un usuario y devuelve únicamente aquellas con conteo > 0.
+    de un usuario y devuelve únicamente aquellas con conteo > 0, incluyendo si son
+    resolubles desde el panel y una pista accionable en español.
     """
     stmt = select(
         select(func.count()).select_from(Student).where(Student.teacher_id == teacher_id).scalar_subquery().label("students"),
@@ -584,12 +595,8 @@ async def _get_teacher_deletion_blockers(
         select(func.count()).select_from(Event).where(Event.created_by_id == teacher_id).scalar_subquery().label("events"),
         select(func.count()).select_from(Invitation).where(Invitation.invited_by_id == teacher_id).scalar_subquery().label("invitations"),
         select(func.count()).select_from(PersonnelPayment).where(PersonnelPayment.teacher_id == teacher_id).scalar_subquery().label("personnel_payments"),
-        select(func.count()).select_from(Payment).where(
-            or_(
-                Payment.created_by_teacher_id == teacher_id,
-                Payment.voided_by_teacher_id == teacher_id,
-            )
-        ).scalar_subquery().label("payments"),
+        select(func.count()).select_from(Payment).where(Payment.created_by_teacher_id == teacher_id).scalar_subquery().label("payments_created"),
+        select(func.count()).select_from(Payment).where(Payment.voided_by_teacher_id == teacher_id).scalar_subquery().label("payments_voided"),
         select(func.count()).select_from(AccountMovement).where(AccountMovement.created_by_teacher_id == teacher_id).scalar_subquery().label("account_movements"),
         select(func.count()).select_from(ExpenseAudit).where(ExpenseAudit.performed_by_teacher_id == teacher_id).scalar_subquery().label("expense_audit"),
         select(func.count()).select_from(PersonnelPaymentAudit).where(PersonnelPaymentAudit.performed_by_teacher_id == teacher_id).scalar_subquery().label("personnel_payment_audit"),
@@ -599,8 +606,14 @@ async def _get_teacher_deletion_blockers(
     result = await db.execute(stmt)
     counts = result.mappings().one()
     return [
-        {"key": key, "label": label, "count": int(counts[key])}
-        for key, label in TEACHER_DELETION_BLOCKER_LABELS
+        {
+            "key": key,
+            "label": label,
+            "count": int(counts[key]),
+            "resolvable": resolvable,
+            "hint": hint,
+        }
+        for key, label, resolvable, hint in TEACHER_DELETION_BLOCKERS_META
         if int(counts.get(key) or 0) > 0
     ]
 
@@ -842,6 +855,7 @@ async def delete_org_teacher(
     summary="Actualizar datos personales de un teacher (admin)",
 )
 async def admin_update_teacher_profile(
+    request: Request,
     teacher_id: int,
     data: TeacherUpdate,
     db: AsyncSession = Depends(get_db),
@@ -850,7 +864,8 @@ async def admin_update_teacher_profile(
     """
     Permite a un admin con permiso `org.manage_users` actualizar campos personales
     de otro teacher (name, email, phone, birthdate, bio, tarifas, etc.).
-    No permite modificar la propia cuenta por este endpoint.
+    Cambiar el email de otra persona requiere rol org_admin y no está permitido
+    sobre otro org_admin.
     """
     try:
         result = await db.execute(
@@ -879,10 +894,75 @@ async def admin_update_teacher_profile(
             else data
         )
 
-        # Reutilizar CRUD update para aplicar cambios parciales (incluye hashing de password si viene)
-        updated = await teacher_crud.update(db=db, teacher_id=teacher_id, teacher_data=effective_data)
+        old_email = target.email
+        normalized_email: str | None = None
+        email_changed = False
+
+        if "email" in effective_data.model_fields_set:
+            if effective_data.email is None or not str(effective_data.email).strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="El email no puede estar vacío.",
+                )
+            normalized_email = str(effective_data.email).strip().lower()
+            email_changed = normalized_email != (old_email or "").strip().lower()
+
+            if email_changed:
+                if teacher_id != current_teacher.id and current_teacher.role != "org_admin":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Solo un administrador principal puede cambiar el email de otra persona.",
+                    )
+                if teacher_id != current_teacher.id and target.role == "org_admin":
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="No se puede cambiar el email de otro administrador.",
+                    )
+
+                dup_res = await db.execute(
+                    select(Teacher.id).where(
+                        func.lower(Teacher.email) == normalized_email,
+                        Teacher.id != target.id,
+                    )
+                )
+                if dup_res.scalar_one_or_none() is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail="Ese email ya está en uso.",
+                    )
+
+            effective_data = effective_data.model_copy(update={"email": normalized_email})
+
+        # Reutilizar CRUD update para aplicar cambios parciales
+        try:
+            updated = await teacher_crud.update(db=db, teacher_id=teacher_id, teacher_data=effective_data)
+        except IntegrityError:
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Ese email ya está en uso.",
+            )
+
         if not updated:
             raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Error al actualizar teacher")
+
+        if email_changed and normalized_email is not None:
+            try:
+                await log_event(
+                    db,
+                    request,
+                    action=Actions.TEACHER_EMAIL_CHANGED,
+                    teacher_id=current_teacher.id,
+                    resource="teacher",
+                    resource_id=target.id,
+                    detail=(
+                        f"admin_id={current_teacher.id}, target_teacher_id={target.id}, "
+                        f"old_email={old_email}, new_email={normalized_email}, "
+                        f"organization_id={current_teacher.organization_id}"
+                    ),
+                )
+            except Exception:
+                pass
 
         permissions = resolve_permissions(
             role=updated.role,
@@ -894,6 +974,12 @@ async def admin_update_teacher_profile(
         return response
     except HTTPException:
         raise
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Ese email ya está en uso.",
+        )
     except Exception as e:
         await db.rollback()
         logger.exception("Error updating teacher profile (admin) %s by %s: %s", teacher_id, getattr(current_teacher, 'id', None), e)

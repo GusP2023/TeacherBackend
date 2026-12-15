@@ -3,7 +3,7 @@ Schemas Pydantic para Teacher (Profesor)
 """
 from datetime import datetime, date
 from decimal import Decimal
-from pydantic import BaseModel, EmailStr, Field, ConfigDict, model_validator
+from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, model_validator
 
 from app.core.compensation import validate_compensation
 
@@ -55,6 +55,13 @@ class TeacherUpdate(BaseModel):
     payment_mode:    str | None = Field(None, pattern="^(per_class|monthly_fixed|mixed)$")
     monthly_salary:  Decimal | None = Field(None, gt=0, decimal_places=2)
     is_instructor: bool | None = None
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def _strip_email(cls, value):
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
 
 class TeacherResponse(TeacherBase):
