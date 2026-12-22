@@ -73,6 +73,9 @@ class TeacherResponse(TeacherBase):
     (defaults del rol + overrides de la organización). El cliente no necesita
     conocer la lógica de resolución — solo lee este dict.
     """
+    # La respuesta no valida reglas de alta: una cuenta sin tarifas cargadas (0) es válida
+    tariff_individual: Decimal = Field(default=Decimal('0'), ge=0)
+    tariff_group: Decimal | None = Field(default=None, ge=0)
     id: int
     active: bool
     is_instructor: bool = True

@@ -147,6 +147,9 @@ class SubscriptionTests(CalendarTests):
         await create_superadmin(self.db, "yo@x.com", "Yo")
         me = self.s.execute(select(Teacher).where(Teacher.email == "yo@x.com")).scalars().one()
         self.assertEqual((me.is_superadmin, me.organization_id), (True, None))
+        # Sin tarifas cargadas (0) el perfil debe poder responderse: sin esto el login del panel da 500
+        from app.schemas.teacher import TeacherResponse
+        self.assertEqual(TeacherResponse.model_validate(me).tariff_individual, 0)
 
 
 # Los tests heredados ya corren en su módulo
