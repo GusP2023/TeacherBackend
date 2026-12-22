@@ -623,6 +623,20 @@ class TeacherAdminUpdate(BaseModel):
     active: bool | None = None
 
 
+def _ensure_has_organization(current_teacher: Teacher) -> None:
+    """
+    403 si el usuario no pertenece a ninguna organización.
+
+    Evita el cruce `Teacher.organization_id == None` (SQL: IS NULL) que permitiría a un
+    usuario sin organización operar sobre otros usuarios también sin organización.
+    """
+    if current_teacher.organization_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Esta acción requiere pertenecer a una organización.",
+        )
+
+
 @router.patch(
     "/teachers/{teacher_id}",
     response_model=TeacherResponse,
@@ -644,6 +658,8 @@ async def update_org_teacher(
     - No puede modificar su propia cuenta por este endpoint
     - El teacher debe pertenecer a la misma organización
     """
+    _ensure_has_organization(current_teacher)
+
     if teacher_id == current_teacher.id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -867,6 +883,8 @@ async def admin_update_teacher_profile(
     Cambiar el email de otra persona requiere rol org_admin y no está permitido
     sobre otro org_admin.
     """
+    _ensure_has_organization(current_teacher)
+
     try:
         result = await db.execute(
             select(Teacher).where(
@@ -1077,6 +1095,8 @@ async def admin_update_teacher_instruments(
     """
     Reemplaza la lista completa de instrumentos asignados a otro teacher.
     """
+    _ensure_has_organization(current_teacher)
+
     try:
         result = await db.execute(
             select(Teacher).where(
@@ -2467,6 +2487,7 @@ _PERMISSION_LABELS: dict[str, tuple[str, str]] = {
     "org.manage_availability":    ("Gestionar disponibilidad docente", "Puede configurar los bloques de disponibilidad horaria de los profesores"),
     "org.manage_room_assignments": ("Asignar salas a horarios", "Puede asignar y reasignar salas físicas a los horarios de clases"),
     "org.manage_organization":    ("Gestionar organización",   "Puede ver y modificar la configuración general de la institución"),
+    "org.access_all_teachers":    ("Acceso a datos de todos los profesores", "Permite acceder (según los demás permisos) a alumnos, inscripciones, horarios, clases y asistencias de otros profesores de la organización. Sin este permiso, solo se accede a lo propio."),
 }
 
 
@@ -2517,6 +2538,8 @@ async def get_teacher_permissions(
     - `custom_permissions`: overrides individuales guardados en BD (o null)
     - `resolved`: permisos efectivos completos (defaults del rol + custom_permissions)
     """
+    _ensure_has_organization(current_teacher)
+
     result = await db.execute(
         select(Teacher).where(
             Teacher.id == teacher_id,
@@ -3457,6 +3480,8 @@ async def update_teacher_permissions(
     - Claves protegidas (ALWAYS_ALLOWED_KEYS) se ignoran silenciosamente.
     - Enviar null resetea al default del rol (elimina todos los overrides).
     """
+    _ensure_has_organization(current_teacher)
+
     if teacher_id == current_teacher.id:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

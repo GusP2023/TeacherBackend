@@ -12,6 +12,7 @@ from typing import Optional
 
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
+from app.core.access_scope import ensure_teacher_access
 from app.crud import schedule, enrollment
 from app.models.teacher import Teacher
 from app.models.class_model import ClassFormat
@@ -141,14 +142,15 @@ async def validate_slot(
                 detail="El admin debe especificar teacher_id para validar disponibilidad"
             )
         target_teacher_id = current_teacher.id
-    elif current_teacher.organization_id:
-        # Verificar que el teacher_id solicitado pertenece a la misma org
-        target_teacher = await db.get(Teacher, target_teacher_id)
-        if not target_teacher or target_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para validar horarios de este profesor"
-            )
+    else:
+        # Propio: permitido. Otro profesor: requiere alcance org.access_all_teachers
+        # y que pertenezca a la misma organización (con organización nula: solo lo propio).
+        await ensure_teacher_access(
+            db,
+            current_teacher,
+            target_teacher_id,
+            detail="No tienes permiso para validar horarios de este profesor",
+        )
 
     result = await schedule.validate_slot_availability(
         db,

@@ -3,10 +3,14 @@ from typing import Dict, Any, List
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, update
 
+from app.core.access_scope import ensure_teacher_access
 from app.crud import student, enrollment, schedule, class_crud, attendance
+from app.models.attendance import Attendance
 from app.models.enrollment import Enrollment
 from app.models.enrollment_note import EnrollmentNote
-from app.models.class_model import ClassType
+from app.models.class_model import Class, ClassType
+from app.models.student import Student
+from app.models.teacher import Teacher
 from app.schemas.batch import BatchOperation, BatchOperationResult, ClassRecoveryCreate
 from app.schemas.student import StudentCreate, StudentUpdate
 from app.schemas.enrollment import EnrollmentCreate, EnrollmentUpdate
@@ -17,11 +21,67 @@ from app.schemas.enrollment_note import EnrollmentNoteCreate, EnrollmentNoteUpda
 
 logger = logging.getLogger(__name__)
 
+# Únicas operaciones que acepta /batch: las que la app móvil envía agrupadas
+# (syncWorker.BATCHABLE_OP_TYPES). El resto se rechaza como error por operación;
+# la app las despacha una por una a sus endpoints REST.
+ALLOWED_BATCH_OPS = frozenset({
+    "CREATE_ATTENDANCE",
+    "UPDATE_ATTENDANCE",
+    "DELETE_ATTENDANCE",
+    "UPDATE_CLASS",
+    "CANCEL_CLASS",
+    "UPDATE_STUDENT",
+    "DELETE_STUDENT",
+})
+
 class BatchProcessor:
-    def __init__(self, db: AsyncSession, teacher_id: int):
+    def __init__(self, db: AsyncSession, teacher_id: int, current_teacher: Teacher | None = None):
         self.db = db
         self.teacher_id = teacher_id
+        # Profesor autenticado: necesario para evaluar alcance organizacional
+        # (org.access_all_teachers). Si es None solo se permite operar sobre lo propio.
+        self.current_teacher = current_teacher
         self.id_mapping: Dict[int, int] = {}  # Map temp_id (negative) -> real_id (positive)
+
+    # ------------------------------------------------------------------
+    # Control de acceso por dueño
+    # ------------------------------------------------------------------
+    async def _ensure_access(self, owner_teacher_id: int | None) -> None:
+        """Permite lo propio; lo ajeno solo con alcance organizacional (misma organización)."""
+        if owner_teacher_id is None or owner_teacher_id == self.teacher_id:
+            return
+        if self.current_teacher is None:
+            raise ValueError("Sin permisos sobre este recurso")
+        await ensure_teacher_access(
+            self.db,
+            self.current_teacher,
+            owner_teacher_id,
+            detail="Sin permisos sobre este recurso",
+        )
+
+    async def _ensure_student_access(self, student_id: int) -> None:
+        # Si no existe, no se valida: el CRUD lo trata como no-op (idempotencia de reintentos).
+        owner = (
+            await self.db.execute(select(Student.teacher_id).where(Student.id == student_id))
+        ).scalar_one_or_none()
+        await self._ensure_access(owner)
+
+    async def _ensure_class_access(self, class_id: int) -> None:
+        owner = (
+            await self.db.execute(select(Class.teacher_id).where(Class.id == class_id))
+        ).scalar_one_or_none()
+        await self._ensure_access(owner)
+
+    async def _ensure_attendance_access(self, attendance_id: int) -> None:
+        # Attendance no tiene teacher_id: el dueño es el de su clase.
+        owner = (
+            await self.db.execute(
+                select(Class.teacher_id)
+                .join(Attendance, Attendance.class_id == Class.id)
+                .where(Attendance.id == attendance_id)
+            )
+        ).scalar_one_or_none()
+        await self._ensure_access(owner)
 
     def resolve_id(self, id_value: int | None) -> int | None:
         """
@@ -67,6 +127,9 @@ class BatchProcessor:
 
     async def process_operation(self, op: BatchOperation) -> BatchOperationResult:
         try:
+            if op.type not in ALLOWED_BATCH_OPS:
+                raise ValueError(f"Operación no permitida en /batch: {getattr(op.type, 'value', op.type)}")
+
             # Resolver ID del objeto a manipular (para update/delete)
             target_id = self.resolve_id(op.id)
             
@@ -85,12 +148,14 @@ class BatchProcessor:
             
             elif op.type == "UPDATE_STUDENT":
                 if not target_id: raise ValueError("ID requerido para UPDATE")
+                await self._ensure_student_access(target_id)
                 schema = StudentUpdate(**payload_data)
                 await student.update(self.db, target_id, schema)
                 result_id = target_id
 
             elif op.type == "DELETE_STUDENT":
                 if not target_id: raise ValueError("ID requerido para DELETE")
+                await self._ensure_student_access(target_id)
                 # Hard-delete: eliminar completamente del sistema (no solo suspender)
                 await student.remove(self.db, target_id)
                 result_id = target_id
@@ -152,6 +217,7 @@ class BatchProcessor:
 
             elif op.type == "UPDATE_CLASS":
                 if not target_id: raise ValueError("ID requerido para UPDATE")
+                await self._ensure_class_access(target_id)
                 schema = ClassUpdate(**payload_data)
                 await class_crud.update(self.db, target_id, schema)
                 result_id = target_id
@@ -176,6 +242,7 @@ class BatchProcessor:
 
             elif op.type == "CANCEL_CLASS":
                 if not target_id: raise ValueError("ID requerido para CANCEL")
+                await self._ensure_class_access(target_id)
                 await class_crud.cancel(self.db, target_id)
                 result_id = target_id
 
@@ -185,7 +252,10 @@ class BatchProcessor:
             elif op.type == "CREATE_ATTENDANCE":
                 clean_payload = {k: v for k, v in payload_data.items() if k != 'teacher_id'}
                 schema = AttendanceCreate(**clean_payload)
-                
+
+                # La clase debe ser propia (o de un profesor al que se tiene alcance)
+                await self._ensure_class_access(schema.class_id)
+
                 # Idempotente: si ya existe, retornar la existente como éxito
                 # Evita que reintentos fallen con UniqueViolationError cuando el primer
                 # intento fue exitoso pero la app no recibió la respuesta
@@ -198,6 +268,7 @@ class BatchProcessor:
 
             elif op.type == "UPDATE_ATTENDANCE":
                 if not target_id: raise ValueError("ID requerido para UPDATE")
+                await self._ensure_attendance_access(target_id)
                 clean_payload = {k: v for k, v in payload_data.items() if k != 'teacher_id'}
                 schema = AttendanceUpdate(**clean_payload)
                 await attendance.update(self.db, target_id, schema)
@@ -205,6 +276,7 @@ class BatchProcessor:
 
             elif op.type == "DELETE_ATTENDANCE":
                 if not target_id: raise ValueError("ID requerido para DELETE")
+                await self._ensure_attendance_access(target_id)
                 await attendance.delete(self.db, target_id)
                 result_id = target_id
 

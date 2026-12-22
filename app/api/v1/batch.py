@@ -31,7 +31,7 @@ async def process_batch(
     Returns:
         Resultados de cada operación y estadísticas
     """
-    processor = BatchProcessor(db, current_teacher.id)
+    processor = BatchProcessor(db, current_teacher.id, current_teacher)
     results = []
     
     mock_commit: any = None # type: ignore

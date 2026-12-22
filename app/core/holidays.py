@@ -99,10 +99,47 @@ HOLIDAYS_2026 = [
 
 
 # ============================================
+# FERIADOS 2027
+# ============================================
+
+HOLIDAYS_2027 = [
+    # Enero
+    date(2027, 1, 1),   # Año Nuevo
+    date(2027, 1, 22),  # Estado Plurinacional de Bolivia
+
+    # Febrero - Carnaval (variable)
+    date(2027, 2, 8),   # Lunes de Carnaval
+    date(2027, 2, 9),   # Martes de Carnaval
+
+    # Marzo - Semana Santa (variable)
+    date(2027, 3, 26),  # Viernes Santo
+
+    # Mayo
+    date(2027, 5, 1),   # Día del Trabajo
+    date(2027, 5, 27),  # Corpus Christi (variable)
+
+    # Junio
+    date(2027, 6, 21),  # Año Nuevo Andino Amazónico
+
+    # Agosto
+    date(2027, 8, 6),   # Día de la Independencia de Bolivia
+
+    # Septiembre
+    date(2027, 9, 24),  # Aniversario de Santa Cruz
+
+    # Noviembre
+    date(2027, 11, 2),  # Día de los Difuntos
+
+    # Diciembre
+    date(2027, 12, 25), # Navidad
+]
+
+
+# ============================================
 # LISTA COMBINADA DE TODOS LOS FERIADOS
 # ============================================
 
-ALL_HOLIDAYS = HOLIDAYS_2025 + HOLIDAYS_2026
+ALL_HOLIDAYS = HOLIDAYS_2025 + HOLIDAYS_2026 + HOLIDAYS_2027
 
 
 # ============================================

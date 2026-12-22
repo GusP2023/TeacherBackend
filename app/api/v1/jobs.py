@@ -13,20 +13,22 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.access_scope import ensure_teacher_access
 from app.core.database import get_db
 from app.core.logging import log_event, Actions
 from app.core.security import get_current_teacher
-from app.core.scheduler import check_and_run_missed_job
+from app.models.enrollment import Enrollment
 from app.models.teacher import Teacher
 from app.jobs.class_generator import (
     generate_classes_for_enrollment,
-    generate_monthly_classes,
-    delete_future_classes_for_schedule,
-    cancel_future_classes_for_enrollment,
     regenerate_classes_manual
 )
 
 router = APIRouter()
+
+# Endpoints retirados por seguridad (sin clientes; los jobs automáticos corren in-process
+# con APScheduler en core/scheduler.py y check_and_run_missed_job se invoca desde main.py).
+GONE_DETAIL = "Este endpoint fue retirado."
 
 
 # ============================================
@@ -54,33 +56,14 @@ class RegenerateClassesRequest(BaseModel):
 
 @router.post("/generate-classes")
 async def trigger_monthly_class_generation(
-    db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
     """
-    Genera clases del próximo mes para todos los enrollments activos (MANUAL)
+    RETIRADO (410 Gone). Generaba clases para TODAS las organizaciones.
 
-    Este endpoint ejecuta manualmente el job mensual que normalmente
-    corre automáticamente día 10 de cada mes.
-
-    Útil para:
-    - Testing
-    - Generación inicial del sistema
-    - Re-generar después de cambios masivos
-
-    Returns:
-        Estadísticas de generación:
-        - created: Clases creadas
-        - skipped: Clases saltadas (duplicadas o feriados)
-        - enrollments_processed: Cantidad de inscripciones procesadas
-        - errors: Lista de errores si ocurrieron
+    El job mensual corre automáticamente (APScheduler, día 1 a las 02:00).
     """
-    result = await generate_monthly_classes(db)
-
-    return {
-        "message": "Generación mensual completada",
-        "stats": result
-    }
+    raise HTTPException(status_code=410, detail=GONE_DETAIL)
 
 
 @router.post("/check-missed-job")
@@ -88,30 +71,10 @@ async def check_missed_job_endpoint(
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
     """
-    Verifica y ejecuta jobs mensuales perdidos (si BD estaba dormida)
-
-    Este endpoint ejecuta manualmente la verificación de jobs perdidos
-    que normalmente corre automáticamente en startup.
-
-    Útil cuando:
-    - La BD se despertó después del startup
-    - Se sospecha que un job se perdió
-    - Testing del sistema de recuperación
-
-    Returns:
-        Estado de la verificación
+    RETIRADO (410 Gone). La verificación de jobs perdidos se ejecuta en el startup
+    del servidor (main.py), sin pasar por HTTP.
     """
-    try:
-        await check_and_run_missed_job()
-        return {
-            "message": "Verificación de jobs perdidos completada",
-            "executed": True
-        }
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Error ejecutando verificación: {str(e)}"
-        )
+    raise HTTPException(status_code=410, detail=GONE_DETAIL)
 
 
 @router.post("/generate-classes/{enrollment_id}")
@@ -139,8 +102,22 @@ async def generate_for_specific_enrollment(
         - errors: Lista de errores
 
     Raises:
-        400: Si el enrollment no existe o está inactivo
+        400: Si el enrollment está inactivo o hay un error de generación
+        403: Si la inscripción es de otro profesor y no se tiene alcance organizacional
+        404: Si el enrollment no existe
     """
+    # Control de acceso: la inscripción debe ser propia o de un profesor al que se
+    # tenga alcance (org.access_all_teachers, misma organización)
+    enrollment_obj = await db.get(Enrollment, enrollment_id)
+    if enrollment_obj is None:
+        raise HTTPException(status_code=404, detail="Inscripción no encontrada")
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para generar clases de esta inscripción",
+    )
+
     # Parsear from_date si se envía
     from_date_obj = None
     if from_date:
@@ -269,44 +246,13 @@ async def regenerate_classes_endpoint(
 @router.delete("/schedules/{schedule_id}/future-classes")
 async def delete_schedule_future_classes(
     schedule_id: int,
-    from_date: str = Query(..., description="Fecha desde la cual eliminar (YYYY-MM-DD)"),
-    db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
     """
-    ELIMINA clases futuras de un horario (AL CAMBIAR DE HORARIO)
-
-    Usado cuando un alumno cambia de horario.
-    Las clases se ELIMINAN físicamente de la BD (no se cancelan).
-
-    Solo elimina clases con status='scheduled' (no las completadas).
-
-    Args:
-        schedule_id: ID del horario viejo
-        from_date: Fecha desde la cual eliminar en formato YYYY-MM-DD
-
-    Returns:
-        Cantidad de clases eliminadas
-
-    Example:
-        DELETE /api/v1/jobs/schedules/1/future-classes?from_date=2025-11-01
+    RETIRADO (410 Gone). Borraba físicamente clases futuras de cualquier horario sin
+    validar dueño. El cambio de horario se resuelve en PUT /schedules/change.
     """
-    try:
-        date_obj = date_type.fromisoformat(from_date)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Formato de fecha inválido: {from_date}. Use YYYY-MM-DD"
-        )
-
-    count = await delete_future_classes_for_schedule(db, schedule_id, date_obj)
-
-    return {
-        "message": f"{count} clases eliminadas exitosamente",
-        "schedule_id": schedule_id,
-        "from_date": from_date,
-        "deleted": count
-    }
+    raise HTTPException(status_code=410, detail=GONE_DETAIL)
 
 
 # ============================================
@@ -316,41 +262,10 @@ async def delete_schedule_future_classes(
 @router.post("/enrollments/{enrollment_id}/cancel-future-classes")
 async def cancel_enrollment_future_classes(
     enrollment_id: int,
-    from_date: str = Query(..., description="Fecha desde la cual cancelar (YYYY-MM-DD)"),
-    db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
     """
-    CANCELA clases futuras de una inscripción (SUSPENSIÓN/RETIRO)
-
-    Usado cuando un alumno se suspende o retira.
-    Las clases se CANCELAN (status='cancelled'), NO se eliminan.
-
-    Se mantienen en la BD para histórico.
-
-    Args:
-        enrollment_id: ID de la inscripción
-        from_date: Fecha desde la cual cancelar en formato YYYY-MM-DD
-
-    Returns:
-        Cantidad de clases canceladas
-
-    Example:
-        POST /api/v1/jobs/enrollments/1/cancel-future-classes?from_date=2025-11-01
+    RETIRADO (410 Gone). Cancelaba clases futuras de cualquier inscripción sin validar
+    dueño. La suspensión/retiro se resuelve en /enrollments/{id}/suspend y /withdraw.
     """
-    try:
-        date_obj = date_type.fromisoformat(from_date)
-    except ValueError:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Formato de fecha inválido: {from_date}. Use YYYY-MM-DD"
-        )
-
-    count = await cancel_future_classes_for_enrollment(db, enrollment_id, date_obj)
-
-    return {
-        "message": f"{count} clases canceladas exitosamente",
-        "enrollment_id": enrollment_id,
-        "from_date": from_date,
-        "cancelled": count
-    }
+    raise HTTPException(status_code=410, detail=GONE_DETAIL)

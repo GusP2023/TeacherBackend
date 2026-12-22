@@ -739,7 +739,7 @@ async def validate_suspension(
         .where(
             and_(
                 Class.enrollment_id == enrollment_id,
-                Class.date > suspended_at,
+                Class.date >= suspended_at,
                 Class.date <= end_date
             )
         )
@@ -785,7 +785,7 @@ async def suspend_enrollment(
             and_(
                 Class.enrollment_id == enrollment_id,
                 Class.type == ClassType.REGULAR,
-                Class.date > suspended_at,
+                Class.date >= suspended_at,
                 Class.date <= end_date
             )
         )
