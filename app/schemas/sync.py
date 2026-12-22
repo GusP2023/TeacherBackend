@@ -23,6 +23,7 @@ BENEFICIOS:
 
 from datetime import datetime
 from typing import List, Dict, Any, Optional, Literal
+import datetime as dt
 from pydantic import BaseModel, Field
 
 # Importar schemas de cada modelo (para reutilizar validaciones)
@@ -88,6 +89,30 @@ class SyncMetadata(BaseModel):
     )
 
 
+class SyncHoliday(BaseModel):
+    date: dt.date
+    name: str
+
+
+class SyncBreak(BaseModel):
+    name: str
+    start_date: dt.date
+    end_date: dt.date
+    break_class_mode: str
+
+
+class SyncYear(BaseModel):
+    start_date: dt.date
+    end_date: dt.date
+
+
+class SyncCalendar(BaseModel):
+    """Calendario de la organización. Null: el cliente usa sus feriados locales."""
+    years: List[SyncYear]
+    holidays: List[SyncHoliday]
+    breaks: List[SyncBreak]
+
+
 class InitialSyncResponse(BaseModel):
     """
     Response de sincronización inicial.
@@ -130,6 +155,7 @@ class InitialSyncResponse(BaseModel):
     instruments: List[InstrumentResponse]
     notes: List[EnrollmentNoteResponse]
     credit_transactions: List[CreditTransactionResponse]
+    calendar: Optional[SyncCalendar] = None
     data_version: int
     metadata: SyncMetadata
 
@@ -157,6 +183,7 @@ class DeltaSyncResponse(BaseModel):
     valid_class_ids: List[int] = []  # IDs de todas las clases reales del profesor (para purgar eliminadas)
     valid_attendance_ids: List[int] = [] # IDs de todas las asistencias reales del profesor
     valid_note_ids: List[int] = [] # IDs de todas las notas reales del profesor
+    calendar: Optional[SyncCalendar] = None
     sync_timestamp: str
 
 

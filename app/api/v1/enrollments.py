@@ -18,6 +18,7 @@ import re
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel
 
+from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.crud import enrollment, student, instrument
@@ -87,18 +88,13 @@ async def list_enrollments(
 ):
     """Listar todas las inscripciones del profesor o de un profesor específico en la misma organización"""
     if teacher_id is not None:
-        if current_teacher.organization_id:
-            teacher_obj = await db.get(Teacher, teacher_id)
-            if not teacher_obj or teacher_obj.organization_id != current_teacher.organization_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No tienes permiso para ver las inscripciones de este profesor"
-                )
-        elif teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver las inscripciones de otro profesor"
-            )
+        # Otro profesor distinto al propio: requiere alcance org.access_all_teachers
+        await ensure_teacher_access(
+            db,
+            current_teacher,
+            teacher_id,
+            detail="No tienes permiso para ver las inscripciones de este profesor",
+        )
         target_teacher_id = teacher_id
     else:
         target_teacher_id = current_teacher.id
@@ -135,30 +131,22 @@ async def create_enrollment(
             detail=f"Alumno {enrollment_data.student_id} no encontrado"
         )
 
-    if current_teacher.organization_id:
-        student_teacher = await db.get(Teacher, student_obj.teacher_id)
-        if not student_teacher or student_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para inscribir este alumno"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        student_obj.teacher_id,
+        detail="No tienes permiso para inscribir este alumno",
+    )
 
-        if enrollment_data.teacher_id is not None:
-            selected_teacher = await db.get(Teacher, enrollment_data.teacher_id)
-            if not selected_teacher or selected_teacher.organization_id != current_teacher.organization_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No tienes permiso para crear una inscripción para el profesor seleccionado"
-                )
-        else:
-            enrollment_data.teacher_id = student_obj.teacher_id
+    if enrollment_data.teacher_id is not None:
+        await ensure_teacher_access(
+            db,
+            current_teacher,
+            enrollment_data.teacher_id,
+            detail="No tienes permiso para crear una inscripción para el profesor seleccionado",
+        )
     else:
-        if student_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para inscribir este alumno"
-            )
-        enrollment_data.teacher_id = current_teacher.id
+        enrollment_data.teacher_id = student_obj.teacher_id
 
     # Validar que el instrumento existe y está activo
     instrument_obj = await instrument.get(db, enrollment_data.instrument_id)
@@ -190,7 +178,7 @@ async def get_student_enrollments(
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
-    """Obtener todas las inscripciones de un alumno"""
+    """Obtener las inscripciones de un alumno (todas con alcance; solo las propias sin alcance)"""
     # Sin filtrar por active — el admin puede ver inscripciones de alumnos inactivos
     from app.models.student import Student as StudentModel
     raw_result = await db.execute(select(StudentModel).where(StudentModel.id == student_id))
@@ -202,23 +190,19 @@ async def get_student_enrollments(
             detail=f"Alumno {student_id} no encontrado"
         )
     
-    result = await db.execute(select(Teacher).where(Teacher.id == student_obj.teacher_id))
-    student_teacher = result.scalar_one_or_none()
-    
-    if current_teacher.organization_id:
-        if not student_teacher or student_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver este alumno"
-            )
-    else:
-        if student_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver este alumno"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        student_obj.teacher_id,
+        detail="No tienes permiso para ver este alumno",
+    )
     
     enrollments = await enrollment.get_by_student(db, student_id)
+
+    # Un alumno puede tener inscripciones de otros profesores: sin alcance organizacional
+    # (org.access_all_teachers) solo se devuelven las propias; con alcance, todas.
+    if not has_org_scope(current_teacher):
+        enrollments = [e for e in enrollments if e.teacher_id == current_teacher.id]
 
     # Enriquecer con teacher_name e instrument_name
     enriched_enrollments = []
@@ -245,19 +229,12 @@ async def get_enrollment(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para ver esta inscripción",
+    )
 
     enriched = await enrich_enrollment(db, enrollment_obj)
     if enriched:
@@ -284,19 +261,12 @@ async def update_enrollment(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para actualizar esta inscripción",
+    )
     
     # Validar nuevo instrumento si se está cambiando
     if enrollment_data.instrument_id is not None:
@@ -320,19 +290,13 @@ async def update_enrollment(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Profesor {enrollment_data.teacher_id} no encontrado"
             )
-        if current_teacher.organization_id:
-            if new_teacher.organization_id != current_teacher.organization_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="El profesor seleccionado no pertenece a esta organización"
-                )
-        else:
-            # Profesor independiente no puede reasignar a otro profesor
-            if enrollment_data.teacher_id != current_teacher.id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No tenés permiso para reasignar este enrollment"
-                )
+        # Reasignar a otro profesor requiere alcance (misma organización); lo propio siempre se permite
+        await ensure_teacher_access(
+            db,
+            current_teacher,
+            enrollment_data.teacher_id,
+            detail="No tienes permiso para reasignar esta inscripción al profesor seleccionado",
+        )
 
     # Detectar si se está reactivando (cambio a ACTIVE)
     # Nota: enrollment_data.status es opcional, puede ser None
@@ -472,19 +436,12 @@ async def delete_enrollment(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para eliminar esta inscripción",
+    )
         
     teacher_id = enrollment_obj.teacher_id
 
@@ -541,19 +498,12 @@ async def suspend_enrollment_put(
             detail="Enrollment no encontrado"
         )
 
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para realizar esta acción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para realizar esta acción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para realizar esta acción",
+    )
 
     if enrollment_obj.status == EnrollmentStatus.SUSPENDED:
         raise HTTPException(
@@ -637,19 +587,12 @@ async def suspend_enrollment_endpoint(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para suspender esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para suspender esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para suspender esta inscripción",
+    )
     
     # Ejecutar suspensión
     result = await enrollment.suspend(
@@ -719,19 +662,12 @@ async def reactivate_enrollment_put(
             detail="Enrollment no encontrado"
         )
 
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para realizar esta acción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para realizar esta acción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para realizar esta acción",
+    )
 
     if enrollment_obj.status != EnrollmentStatus.SUSPENDED:
         raise HTTPException(
@@ -882,19 +818,12 @@ async def reactivate_enrollment(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para reactivar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para reactivar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para reactivar esta inscripción",
+    )
     
     # Ejecutar reactivación
     result = await enrollment.reactivate(
@@ -957,19 +886,12 @@ async def withdraw_enrollment(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para retirar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para retirar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para retirar esta inscripción",
+    )
     
     # Ejecutar retiro
     result = await enrollment.withdraw(db, enrollment_id)
@@ -1013,19 +935,12 @@ async def add_partial_recovery(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para modificar esta inscripción",
+    )
 
     date_str = session.date
     time_str = session.time
@@ -1107,19 +1022,12 @@ async def delete_partial_recovery(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para modificar esta inscripción",
+    )
 
     # Asegurarse que enrollment_obj no es None para el type checker
     if enrollment_obj is None:
@@ -1166,19 +1074,12 @@ async def clear_partial_recoveries(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para modificar esta inscripción",
+    )
 
     # Asegurarse que enrollment_obj no es None para el type checker
     if enrollment_obj is None:
@@ -1226,23 +1127,17 @@ async def check_schedule_availability(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para ver esta inscripción",
+    )
     
+    # Los conflictos se evalúan contra la agenda del DUEÑO de la inscripción (no la de quien llama)
     conflicts = await enrollment.check_schedule_availability(
         db,
-        current_teacher.id,
+        enrollment_obj.teacher_id,
         enrollment_id
     )
 
@@ -1294,19 +1189,12 @@ async def get_credit_transactions(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
 
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para ver esta inscripción",
+    )
 
     # Query con JOIN condicional para resolver class_date según reference_type
     ClassAlias = aliased(ClassModel)
@@ -1396,19 +1284,12 @@ async def get_license_recovery_status(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
 
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para ver esta inscripción",
+    )
 
     # 1. Obtener todas las asistencias tipo 'license' del enrollment
     license_attendances_result = await db.execute(

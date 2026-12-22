@@ -20,6 +20,7 @@ from datetime import date, datetime, timezone
 
 from app.core.database import get_db, async_session_maker
 from app.jobs.class_generator import generate_monthly_classes
+from app.services.break_licenses import apply_due_break_licenses
 from app.jobs.financial_jobs import generate_billing_periods, generate_personnel_payments
 from app.models.job_run_log import JobRunLog
 
@@ -286,6 +287,17 @@ async def check_and_run_missed_job():
 # INICIALIZAR SCHEDULER
 # ============================================
 
+async def break_licenses_job():
+    """Crea las licencias de los recesos cuya ventana de anticipación ya abrió."""
+    async for db in get_db():
+        try:
+            result = await apply_due_break_licenses(db)
+            print(f"[JOB] Licencias de receso: {result}")
+        except Exception as e:
+            print(f"[JOB] Error en licencias de receso: {e}")
+        break
+
+
 def start_scheduler():
     """
     Inicia el scheduler y registra todos los jobs
@@ -321,6 +333,15 @@ def start_scheduler():
     #     name='Generación mensual de personnel payments',
     #     replace_existing=True
     # )
+
+    # Diario: licencias de receso (también corre al iniciar la app, ver main.py)
+    scheduler.add_job(
+        break_licenses_job,
+        trigger=CronTrigger(hour=1, minute=30),
+        id='apply_break_licenses',
+        name='Licencias automáticas de receso',
+        replace_existing=True
+    )
 
     scheduler.start()
     print("[SCHEDULER] ✅ Iniciado - Jobs mensuales configurados:")

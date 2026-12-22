@@ -7,6 +7,7 @@ from datetime import date, time
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, update as sql_update, and_, or_, func, extract
 from sqlalchemy.orm import selectinload
+from app.services import license_service
 from app.models.schedule import Schedule, DayOfWeek
 from app.models.attendance import Attendance
 from app.models.enrollment import Enrollment, EnrollmentStatus
@@ -739,6 +740,10 @@ async def remove_schedule_with_history(
     if not schedule.active and schedule.valid_until and remove_from > schedule.valid_until:
         raise ValueError("No puedes extender la fecha de un horario inactivo porque el cupo pudo haber sido ocupado. Usa el botón 'Reactivar' en su lugar.")
     
+    await license_service.revert_break_licenses(
+        db, schedule.enrollment_id, remove_from, schedule_id=schedule_id
+    )
+
     # Eliminar clases regulares scheduled desde remove_from
     delete_result = await db.execute(
         delete(Class).where(
@@ -1103,6 +1108,12 @@ async def change_schedule(
             f"Hay recuperaciones en ese horario: {dates_str}. "
             f"Mueve o cancela las recuperaciones primero."
         )
+
+    # Licencias automáticas de receso de hoy en adelante con crédito sin usar: se devuelven y el
+    # generador las vuelve a crear según las fechas del horario nuevo (puede haber más o menos).
+    await license_service.revert_break_licenses(
+        db, enrollment_id, max(change_from, date.today()), schedule_id=schedule_id
+    )
 
     # 5. Eliminar clases regulares + scheduled desde change_from
     result = await db.execute(

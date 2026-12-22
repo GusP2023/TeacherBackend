@@ -28,6 +28,8 @@ from app.api.v1.jobs import router as jobs_router
 from app.api.v1.sync import router as sync_router
 from app.api.v1.batch import router as batch_router
 from app.api.v1.websocket import router as websocket_router
+from app.api.v1.academic import router as academic_router
+from app.api.v1.superadmin import router as superadmin_router
 from app.api.v1.enrollment_notes import router as notes_router
 
 __all__ = [
@@ -44,5 +46,7 @@ __all__ = [
     "sync_router",
     "batch_router",
     "websocket_router",
-    "notes_router"
+    "notes_router",
+    "academic_router",
+    "superadmin_router"
 ]

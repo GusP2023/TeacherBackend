@@ -31,8 +31,6 @@ if TYPE_CHECKING:
     from .class_model import Class
     from .organization import Organization
     from .instrument import Instrument
-    from .room_assignment import RoomAssignment
-    from .room_override import RoomOverride
     from .event import Event
     from .personnel_payment import PersonnelPayment
     from .personnel_payment_audit import PersonnelPaymentAudit
@@ -160,6 +158,11 @@ class Teacher(Base, TimestampMixin):
         comment="Indica si el profesor está activo"
     )
 
+    # Dueño del SaaS: se marca solo por script/SQL, nunca por la API
+    is_superadmin: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+
     must_change_password: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,
@@ -249,18 +252,6 @@ class Teacher(Base, TimestampMixin):
     )
     
     schedules: Mapped[List["Schedule"]] = relationship(
-        back_populates="teacher",
-        cascade="all, delete-orphan",
-        lazy="noload"
-    )
-
-    room_assignments: Mapped[List["RoomAssignment"]] = relationship(
-        back_populates="teacher",
-        cascade="all, delete-orphan",
-        lazy="noload"
-    )
-
-    room_overrides: Mapped[List["RoomOverride"]] = relationship(
         back_populates="teacher",
         cascade="all, delete-orphan",
         lazy="noload"

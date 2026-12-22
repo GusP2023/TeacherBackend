@@ -131,6 +131,14 @@ class Attendance(Base, TimestampMixin):
         comment="Notas opcionales sobre la asistencia o progreso del alumno"
     )
     
+    # Receso que generó la licencia automáticamente (null en las marcadas a mano)
+    academic_break_id: Mapped[int | None] = mapped_column(
+        ForeignKey("academic_breaks.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+        comment="Receso que generó la licencia automática"
+    )
+
     # ========================================
     # SINCRONIZACIÓN FUTURA
     # ========================================

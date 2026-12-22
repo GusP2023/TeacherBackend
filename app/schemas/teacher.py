@@ -1,6 +1,7 @@
 """
 Schemas Pydantic para Teacher (Profesor)
 """
+from app.schemas.subscription import SubscriptionProfile
 from datetime import datetime, date
 from decimal import Decimal
 from pydantic import BaseModel, EmailStr, Field, ConfigDict, field_validator, model_validator
@@ -84,6 +85,8 @@ class TeacherResponse(TeacherBase):
     payment_mode:   str = "per_class"
     monthly_salary: Decimal | None = None
     must_change_password: bool = False
+    is_superadmin: bool = False
+    subscription: SubscriptionProfile | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

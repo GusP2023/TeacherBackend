@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import date
 
+from app.core.access_scope import ensure_teacher_access
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.crud import class_crud, enrollment
@@ -111,19 +112,12 @@ async def create_class(
              o falta enrollment_id para type regular/recovery
     """
     # Validar teacher_id y enrollment_id según permisos
-    if current_teacher.organization_id:
-        target_teacher = await db.get(Teacher, class_data.teacher_id)
-        if not target_teacher or target_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para asignar esta clase al profesor seleccionado"
-            )
-    else:
-        if class_data.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para asignar esta clase a otro profesor"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_data.teacher_id,
+        detail="No tienes permiso para asignar esta clase al profesor seleccionado",
+    )
 
     if class_data.enrollment_id is not None:
         enrollment_obj = await enrollment.get(db, class_data.enrollment_id)
@@ -197,19 +191,12 @@ async def create_recovery_class(
             detail="El profesor seleccionado no coincide con la inscripción"
         )
 
-    if current_teacher.organization_id:
-        target_teacher = await db.get(Teacher, class_data.teacher_id)
-        if not target_teacher or target_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para asignar esta clase al profesor seleccionado"
-            )
-    else:
-        if class_data.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para crear clases en esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_data.teacher_id,
+        detail="No tienes permiso para crear clases en esta inscripción",
+    )
     
     # Crear la recuperación (el CRUD valida créditos y descuenta automáticamente)
     try:
@@ -255,19 +242,12 @@ async def get_class(
             detail=f"Clase {class_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, class_obj.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta clase"
-            )
-    else:
-        if class_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta clase"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_obj.teacher_id,
+        detail="No tienes permiso para ver esta clase",
+    )
     
     return class_obj
 
@@ -310,19 +290,12 @@ async def update_class(
             detail=f"Clase {class_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, class_obj.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar esta clase"
-            )
-    else:
-        if class_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar esta clase"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_obj.teacher_id,
+        detail="No tienes permiso para actualizar esta clase",
+    )
     
     # Actualizar (el CRUD bloquea cambio de 'type')
     try:
@@ -373,19 +346,12 @@ async def cancel_class(
             detail=f"Clase {class_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, class_obj.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para cancelar esta clase"
-            )
-    else:
-        if class_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para cancelar esta clase"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_obj.teacher_id,
+        detail="No tienes permiso para cancelar esta clase",
+    )
     
     # Cancelar
     cancelled_class = await class_crud.cancel(db, class_id)
@@ -430,19 +396,12 @@ async def delete_recovery_class(
             detail=f"Clase {class_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, class_obj.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar esta clase"
-            )
-    else:
-        if class_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar esta clase"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_obj.teacher_id,
+        detail="No tienes permiso para eliminar esta clase",
+    )
     
     teacher_id = class_obj.teacher_id
 

@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     # SEGURIDAD Y AUTENTICACIÓN
     # ========================================
     SECRET_KEY: str = "dev-secret-key-change-in-production"
+    # Encender recién cuando el móvil que deja pendientes los 402 esté publicado
+    SUBSCRIPTION_ENFORCEMENT: bool = False
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 43200  # 30 días (sliding window)
     

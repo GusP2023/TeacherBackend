@@ -4,6 +4,7 @@ CRUD operations for Student model
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from app.services import subscriptions
 from app.models.student import Student
 from app.schemas.student import StudentCreate, StudentUpdate
 
@@ -70,6 +71,7 @@ async def create(db: AsyncSession, student_data: StudentCreate) -> Student:
     Returns:
         Student creado con id asignado
     """
+    await subscriptions.ensure_can_add_student(db, student_data.teacher_id)
     student = Student(**student_data.model_dump())
     
     db.add(student)

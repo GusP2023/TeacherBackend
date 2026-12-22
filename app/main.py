@@ -42,7 +42,7 @@ for logger_name in ["uvicorn.access", "uvicorn.error", "websockets.server", "gun
     logging.getLogger(logger_name).addFilter(WsTokenFilter())
 
 from app.core.config import settings, mask_database_url
-from app.core.scheduler import start_scheduler, shutdown_scheduler, check_and_run_missed_job
+from app.core.scheduler import start_scheduler, shutdown_scheduler, check_and_run_missed_job, break_licenses_job
 from app.core.security import should_refresh_token, refresh_access_token
 
 # ========================================
@@ -63,6 +63,8 @@ from app.api.v1 import (
     batch_router,
     websocket_router,
     notes_router,
+    superadmin_router,
+    academic_router,
 )
 
 # ========================================
@@ -269,6 +271,7 @@ async def startup_event():
 
     # Verificar si el job mensual se perdió por reinicio del servidor
     await check_and_run_missed_job()
+    await break_licenses_job()
 
     print(">> Aplicacion lista")
 
@@ -305,6 +308,8 @@ async def health_check():
 
 app.include_router(auth_router,        prefix=f"{settings.API_V1_PREFIX}/auth",        tags=["Authentication"])
 app.include_router(admin_router,       prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Admin"])
+app.include_router(academic_router,    prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Academic"])
+app.include_router(superadmin_router,  prefix=f"{settings.API_V1_PREFIX}/superadmin",   tags=["Superadmin"])
 app.include_router(teachers_router,    prefix=f"{settings.API_V1_PREFIX}/teachers",     tags=["Teachers"])
 app.include_router(students_router,    prefix=f"{settings.API_V1_PREFIX}/students",     tags=["Students"])
 app.include_router(instruments_router, prefix=f"{settings.API_V1_PREFIX}/instruments",  tags=["Instruments"])

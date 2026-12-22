@@ -62,6 +62,7 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "org.manage_room_assignments":    True,
         "org.manage_organization":        True,
         "org.access_all_teachers":        True,
+        "org.manage_academic_years":      True,
     },
 
     "teacher": {
@@ -96,6 +97,7 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "org.manage_room_assignments":    False,
         "org.manage_organization":        False,
         "org.access_all_teachers":        False,
+        "org.manage_academic_years":      False,
     },
 
     "coordinator": {
@@ -130,6 +132,7 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "org.manage_room_assignments":    False,
         "org.manage_organization":        False,
         "org.access_all_teachers":        True,
+        "org.manage_academic_years":      False,
     },
 
     "administrative": {
@@ -164,6 +167,7 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "org.manage_room_assignments":    True,
         "org.manage_organization":        False,
         "org.access_all_teachers":        True,
+        "org.manage_academic_years":      False,
     },
 }
 

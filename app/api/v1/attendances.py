@@ -5,6 +5,7 @@ Attendances endpoints - CRUD de asistencias (marca presente/ausente/licencia)
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.access_scope import ensure_teacher_access
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.crud import attendance, class_crud
@@ -54,19 +55,12 @@ async def get_class_attendance(
             detail=f"Clase {class_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, class_obj.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta clase"
-            )
-    else:
-        if class_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta clase"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_obj.teacher_id,
+        detail="No tienes permiso para ver esta clase",
+    )
     
     # Obtener la asistencia
     attendance_obj = await attendance.get_by_class(db, class_id)
@@ -113,19 +107,12 @@ async def mark_attendance(
             detail=f"Clase {attendance_data.class_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, class_obj.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para marcar asistencia en esta clase"
-            )
-    else:
-        if class_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para marcar asistencia en esta clase"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        class_obj.teacher_id,
+        detail="No tienes permiso para marcar asistencia en esta clase",
+    )
     
     # Crear la asistencia (el CRUD obtiene enrollment_id de la clase y maneja créditos)
     try:
@@ -176,19 +163,12 @@ async def get_attendance(
             detail="No tienes permiso para ver esta asistencia"
         )
 
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, attendance_obj.class_.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta asistencia"
-            )
-    else:
-        if attendance_obj.class_.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta asistencia"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        attendance_obj.class_.teacher_id,
+        detail="No tienes permiso para ver esta asistencia",
+    )
     
     return attendance_obj
 
@@ -233,19 +213,12 @@ async def delete_attendance(
             detail="No tienes permiso para eliminar esta asistencia"
         )
 
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, attendance_obj.class_.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar esta asistencia"
-            )
-    else:
-        if attendance_obj.class_.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar esta asistencia"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        attendance_obj.class_.teacher_id,
+        detail="No tienes permiso para eliminar esta asistencia",
+    )
     
     teacher_id = attendance_obj.class_.teacher_id
 
@@ -308,19 +281,12 @@ async def update_attendance(
             detail="No tienes permiso para actualizar esta asistencia"
         )
 
-    if current_teacher.organization_id:
-        class_teacher = await db.get(Teacher, attendance_obj.class_.teacher_id)
-        if not class_teacher or class_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar esta asistencia"
-            )
-    else:
-        if attendance_obj.class_.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar esta asistencia"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        attendance_obj.class_.teacher_id,
+        detail="No tienes permiso para actualizar esta asistencia",
+    )
     
     teacher_id = attendance_obj.class_.teacher_id
 

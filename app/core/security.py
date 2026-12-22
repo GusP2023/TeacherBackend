@@ -43,6 +43,16 @@ ALLOWED_MUST_CHANGE_PASSWORD_ROUTES = {
 }
 
 
+# POST que solo leen (o que deben funcionar siempre): permitidos con la suscripción vencida
+READ_ONLY_ALLOWED_ROUTES = ALLOWED_MUST_CHANGE_PASSWORD_ROUTES | {
+    ("POST", "/api/v1/auth/refresh"),
+    ("POST", "/api/v1/sync/initial"),
+    ("POST", "/api/v1/sync/verify-operations"),
+    ("POST", "/api/v1/admin/personnel-payments/preview"),
+    ("POST", "/api/v1/admin/academic-years/{year_id}/breaks/{break_id}/preview"),
+}
+
+
 def generate_temporary_password(length: int = TEMP_PASSWORD_LENGTH) -> str:
     """Genera una contraseña temporal aleatoria sin caracteres ambiguos."""
     return "".join(secrets.choice(TEMP_PASSWORD_ALPHABET) for _ in range(length))
@@ -314,6 +324,14 @@ async def get_current_teacher(
                 detail="Debés cambiar tu contraseña para continuar.",
             )
 
+    # Suscripción vencida o suspendida: solo lectura (el superadmin y el cambio de contraseña no)
+    method = (request.method or "").upper()
+    if method not in ("GET", "HEAD", "OPTIONS") and not getattr(teacher_obj, "is_superadmin", False):
+        route_path = getattr(request.scope.get("route"), "path", None)
+        if (method, route_path) not in READ_ONLY_ALLOWED_ROUTES:
+            from app.services import subscriptions
+            await subscriptions.ensure_writable(db, teacher_obj.organization_id)
+
     return teacher_obj
 
 
@@ -394,6 +412,13 @@ def require_any_permission(*permissions: str):
             )
         return current_teacher
     return _check
+
+
+async def require_superadmin(current_teacher=Depends(get_current_teacher)):
+    """Solo el dueño del SaaS."""
+    if not getattr(current_teacher, "is_superadmin", False):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Solo para el superadmin.")
+    return current_teacher
 
 
 async def require_panel_member(

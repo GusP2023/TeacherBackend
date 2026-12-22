@@ -21,6 +21,9 @@ class PersonnelPaymentPreviewResponse(BaseModel):
     classes_individual_count:    int | None
     classes_group_count:         int | None
     amount_calculated:           Decimal
+    # Aviso (no bloqueante en el preview) si el período se superpone con fechas ya liquidadas
+    # del mismo profesor. Crear la liquidación en ese caso responde 409.
+    overlap_warning:             str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 

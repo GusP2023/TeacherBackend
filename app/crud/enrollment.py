@@ -9,6 +9,7 @@ from typing import Optional
 
 from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.schedule import Schedule
+from app.services import license_service
 from app.models.class_model import Class, ClassStatus, ClassType
 from app.models.student import Student
 from app.models.attendance import Attendance
@@ -171,6 +172,8 @@ async def suspend(
     enrollment.suspended_reason = reason
     enrollment.suspended_until = None
     
+    await license_service.revert_break_licenses(db, enrollment_id, today)
+
     # 2. ELIMINAR clases futuras (físicamente, no cancelar)
     # Solo eliminar clases con status='scheduled' y fecha >= hoy
     delete_result = await db.execute(
@@ -508,7 +511,9 @@ async def reactivate_enrollment(
             and_(
                 Class.enrollment_id == enrollment_id,
                 Class.date >= reactivate_from,
-                Class.type == ClassType.REGULAR
+                Class.type == ClassType.REGULAR,
+                # Las clases con asistencia se conservan (y con ellas sus créditos)
+                ~select(Attendance.id).where(Attendance.class_id == Class.id).exists(),
             )
         )
     )
@@ -699,6 +704,8 @@ async def withdraw(
     )
     for schedule in schedules_result.scalars().all():
         schedule.active = False
+
+    await license_service.revert_break_licenses(db, enrollment_id, today)
     
     delete_result = await db.execute(
         delete(Class).where(
@@ -740,7 +747,9 @@ async def validate_suspension(
             and_(
                 Class.enrollment_id == enrollment_id,
                 Class.date >= suspended_at,
-                Class.date <= end_date
+                Class.date <= end_date,
+                # Las licencias automáticas de receso no bloquean: se revierten al suspender
+                Attendance.academic_break_id.is_(None),
             )
         )
     )
@@ -780,13 +789,19 @@ async def suspend_enrollment(
 
     end_date = date(9999, 12, 31)
 
+    await license_service.revert_break_licenses(db, enrollment_id, suspended_at)
+
     classes_result = await db.execute(
         select(Class).where(
             and_(
                 Class.enrollment_id == enrollment_id,
                 Class.type == ClassType.REGULAR,
                 Class.date >= suspended_at,
-                Class.date <= end_date
+                Class.date <= end_date,
+                # Queda la licencia cuyo crédito ya se usó
+                ~select(Attendance.id).where(
+                    Attendance.class_id == Class.id, Attendance.academic_break_id.is_not(None)
+                ).exists(),
             )
         )
     )

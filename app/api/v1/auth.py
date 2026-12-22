@@ -22,6 +22,9 @@ from app.schemas.organization import OrganizationCreate
 from app.schemas.invitation import AcceptInviteRequest, InviteInfoRequest, InviteInfoResponse
 from app.models.teacher import Teacher
 
+from app.models.subscription import Subscription
+from app.services import subscriptions
+
 router = APIRouter()
 
 
@@ -127,6 +130,8 @@ async def register(
     # 3. Asociar teacher → organización con rol org_admin
     new_teacher.organization_id = org.id
     new_teacher.role = "org_admin"
+    # El registro independiente nace en el plan gratuito
+    db.add(Subscription(organization_id=org.id, plan="independent_free", status="active", grace_days=7))
     await db.commit()
     await db.refresh(new_teacher)
 
@@ -247,6 +252,9 @@ async def accept_invite(
         if invitation.tariff_group is not None
         else DEFAULT_TARIFF_GROUP
     )
+
+    await subscriptions.ensure_writable(db, organization_id)
+    await subscriptions.ensure_can_add_staff(db, organization_id)
 
     try:
         # Reclamar la invitación de forma atómica antes de crear el Teacher (sin commit)

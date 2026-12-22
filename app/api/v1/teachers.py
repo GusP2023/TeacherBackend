@@ -17,12 +17,15 @@ from app.models.teacher import Teacher
 from app.models.instrument import Instrument
 from app.schemas.teacher import TeacherUpdate, TeacherResponse, ChangePasswordRequest
 
+from app.services import subscriptions
+
 router = APIRouter()
 
 
 @router.get("/me", response_model=TeacherResponse)
 async def get_my_profile(
-    current_teacher: Teacher = Depends(get_current_teacher)
+    current_teacher: Teacher = Depends(get_current_teacher),
+    db: AsyncSession = Depends(get_db),
 ):
     """
     Obtener el perfil del profesor logueado, incluyendo sus permisos efectivos.
@@ -44,6 +47,7 @@ async def get_my_profile(
     # Construir respuesta manualmente para incluir el campo calculado
     response = TeacherResponse.model_validate(current_teacher)
     response.permissions = permissions
+    response.subscription = await subscriptions.profile(db, current_teacher.organization_id)
     return response
 
 
@@ -105,6 +109,7 @@ async def update_my_profile(
     )
     response = TeacherResponse.model_validate(updated_teacher)
     response.permissions = permissions
+    response.subscription = await subscriptions.profile(db, updated_teacher.organization_id)
     return response
 
 

@@ -18,8 +18,6 @@ room_instruments = Table(
 
 if TYPE_CHECKING:
     from .branch import Branch
-    from .room_assignment import RoomAssignment
-    from .room_override import RoomOverride
     from .event import Event
 
 
@@ -80,18 +78,6 @@ class Room(Base, TimestampMixin):
     branch: Mapped["Branch"] = relationship(
         back_populates="rooms",
         lazy="selectin"
-    )
-
-    assignments: Mapped[List["RoomAssignment"]] = relationship(
-        back_populates="room",
-        cascade="all, delete-orphan",
-        lazy="noload"
-    )
-
-    overrides: Mapped[List["RoomOverride"]] = relationship(
-        back_populates="room",
-        cascade="all, delete-orphan",
-        lazy="noload"
     )
 
     events: Mapped[List["Event"]] = relationship(

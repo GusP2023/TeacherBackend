@@ -64,8 +64,6 @@ from .schedule import (
 from .branch import Branch
 from .branch_hours import BranchHours
 from .room import Room
-from .room_assignment import RoomAssignment
-from .room_override import RoomOverride
 from .event import Event, EVENT_TYPES
 
 from .class_model import (
@@ -142,10 +140,23 @@ from .account_movement import (
 
 from .recurring_expense_template import RecurringExpenseTemplate
 
+from .subscription import Subscription, SubscriptionPayment
+from .academic import (
+    AcademicYear,
+    AcademicYearStatus,
+    AcademicBreak,
+    AcademicHoliday,
+    HolidayScope,
+    BreakClassMode,
+    HolidayTemplate,
+)
+
 # ========================================
 # EXPORTS
 # ========================================
 __all__ = [
+    "Subscription",
+    "SubscriptionPayment",
     # Base
     "Base",
     "TimestampMixin",
@@ -192,6 +203,13 @@ __all__ = [
     "AccountMovement",
     "AccountMovementType",
     "RecurringExpenseTemplate",
+    "AcademicYear",
+    "AcademicYearStatus",
+    "AcademicBreak",
+    "AcademicHoliday",
+    "HolidayScope",
+    "BreakClassMode",
+    "HolidayTemplate",
     
     # Enums de Enrollment
     "EnrollmentStatus",
@@ -206,8 +224,6 @@ __all__ = [
     "Branch",
     "BranchHours",
     "Room",
-    "RoomAssignment",
-    "RoomOverride",
     "Event",
     "EVENT_TYPES",
     

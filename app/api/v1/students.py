@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import selectinload
 
+from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.crud import student
@@ -33,6 +34,45 @@ if not logger.handlers:
     logger = logging.getLogger("gunicorn.error")
 
 router = APIRouter()
+
+
+async def _ensure_student_read_access(
+    db: AsyncSession,
+    current_teacher: Teacher,
+    student_obj: Student,
+    detail: str,
+) -> bool:
+    """
+    Acceso de LECTURA a un alumno.
+
+    Permite si el que llama es el dueño del alumno o tiene alcance organizacional
+    (`ensure_teacher_access`), o si tiene una inscripción PROPIA de ese alumno
+    (`Enrollment.teacher_id == current_teacher.id`, alumno compartido entre profesores).
+
+    Devuelve `True` cuando el que llama NO tiene alcance organizacional
+    (`org.access_all_teachers`): el historial debe limitarse a SUS inscripciones, también si es
+    el dueño del alumno (regla: el profesor no ve las clases del alumno en otras cátedras).
+    Devuelve `False` con alcance (secretaría, coordinación, admin), que ve todas.
+    Lanza 403 si no corresponde ninguna de las vías de acceso.
+    """
+    try:
+        await ensure_teacher_access(db, current_teacher, student_obj.teacher_id, detail=detail)
+        return not has_org_scope(current_teacher)
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_403_FORBIDDEN:
+            raise
+
+    own_enrollment = await db.execute(
+        select(Enrollment.id)
+        .where(
+            Enrollment.student_id == student_obj.id,
+            Enrollment.teacher_id == current_teacher.id,
+        )
+        .limit(1)
+    )
+    if own_enrollment.scalar_one_or_none() is None:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    return True
 
 
 @router.get("/", response_model=list[StudentResponse])
@@ -88,19 +128,16 @@ async def create_student(
     """
     # Si el profesor pertenece a una organización, permitir crear un alumno
     # para cualquier profesor de la misma organización cuando se provea teacher_id.
-    if current_teacher.organization_id:
-        if student_data.teacher_id is not None:
-            result = await db.execute(select(Teacher).where(Teacher.id == student_data.teacher_id))
-            target_teacher = result.scalar_one_or_none()
-            if not target_teacher or target_teacher.organization_id != current_teacher.organization_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No tienes permiso para asignar este alumno al profesor seleccionado"
-                )
-        else:
-            student_data.teacher_id = current_teacher.id
+    # Para otro profesor se requiere alcance (org.access_all_teachers, misma organización);
+    # un profesor independiente solo puede crear alumnos para sí mismo.
+    if student_data.teacher_id is not None:
+        await ensure_teacher_access(
+            db,
+            current_teacher,
+            student_data.teacher_id,
+            detail="No tienes permiso para asignar este alumno al profesor seleccionado",
+        )
     else:
-        # Profesor independiente solo puede crear alumnos para sí mismo
         student_data.teacher_id = current_teacher.id
 
     new_student = await student.create(db, student_data)
@@ -139,22 +176,11 @@ async def get_student(
     # Verificar pertenencia: si el teacher actual pertenece a una organización,
     # permitir ver alumnos cuyo teacher pertenezca a la misma organización.
     # Si el teacher es independiente (sin organization_id), solo permitir sus propios alumnos.
-    result = await db.execute(select(Teacher).where(Teacher.id == student_obj.teacher_id))
-    student_teacher = result.scalar_one_or_none()
+    # Lectura: dueño, alcance organizacional o inscripción propia de este alumno
+    await _ensure_student_read_access(
+        db, current_teacher, student_obj, "No tienes permiso para ver este alumno"
+    )
 
-    if current_teacher.organization_id:
-        if not student_teacher or student_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver este alumno"
-            )
-    else:
-        if student_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver este alumno"
-            )
-    
     return student_obj
 
 
@@ -181,23 +207,12 @@ async def get_student_history(
             detail=f"Alumno {student_id} no encontrado"
         )
     # Verificación por organización similar a get_student
-    result = await db.execute(select(Teacher).where(Teacher.id == student_obj.teacher_id))
-    student_teacher = result.scalar_one_or_none()
+    # Lectura: dueño, alcance organizacional o inscripción propia de este alumno
+    own_enrollments_only = await _ensure_student_read_access(
+        db, current_teacher, student_obj, "No tienes permiso para ver el historial de este alumno"
+    )
 
-    if current_teacher.organization_id:
-        if not student_teacher or student_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver el historial de este alumno"
-            )
-    else:
-        if student_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver el historial de este alumno"
-            )
-
-    result = await db.execute(
+    history_query = (
         select(Class)
         .join(Class.enrollment)
         .options(
@@ -205,6 +220,13 @@ async def get_student_history(
             selectinload(Class.attendance)
         )
         .where(Enrollment.student_id == student_id)
+    )
+    if own_enrollments_only:
+        # Sin alcance (dueño del alumno o alumno compartido): solo el historial de SUS inscripciones
+        history_query = history_query.where(Enrollment.teacher_id == current_teacher.id)
+
+    result = await db.execute(
+        history_query
         .order_by(Class.date.desc(), Class.time.desc())
         .offset(skip)
         .limit(limit)
@@ -301,21 +323,12 @@ async def update_student(
     # Verificación por organización: permitir si el teacher del alumno pertenece
     # a la misma organización que el teacher autenticado; si el teacher autenticado
     # es independiente, solo permitir sus propios alumnos.
-    result = await db.execute(select(Teacher).where(Teacher.id == student_obj.teacher_id))
-    student_teacher = result.scalar_one_or_none()
-
-    if current_teacher.organization_id:
-        if not student_teacher or student_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar este alumno"
-            )
-    else:
-        if student_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar este alumno"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        student_obj.teacher_id,
+        detail="No tienes permiso para actualizar este alumno",
+    )
     
     # Actualizar
     updated_student = await student.update(db, student_id, student_data)
@@ -361,21 +374,12 @@ async def delete_student(
         )
     
     # Verificación por organización para eliminación (mismo patrón que arriba)
-    result = await db.execute(select(Teacher).where(Teacher.id == student_obj.teacher_id))
-    student_teacher = result.scalar_one_or_none()
-
-    if current_teacher.organization_id:
-        if not student_teacher or student_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar este alumno"
-            )
-    else:
-        if student_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar este alumno"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        student_obj.teacher_id,
+        detail="No tienes permiso para eliminar este alumno",
+    )
     
     teacher_id = student_obj.teacher_id
 

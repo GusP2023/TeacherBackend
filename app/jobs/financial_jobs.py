@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, insert
 from sqlalchemy import text
 
+from app.services import subscriptions
 from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.fee_discount import FeeDiscount, DiscountType
 from app.models.billing_period import BillingPeriod, BillingPeriodStatus
@@ -123,6 +124,11 @@ async def generate_billing_periods(
             .join(Teacher, Teacher.id == Enrollment.teacher_id)
             .where(Teacher.organization_id == organization_id)
         )
+    # Escuelas con la suscripción vencida o suspendida: sin cobros automáticos
+    blocked = await subscriptions.read_only_org_ids(db)
+    if blocked:
+        blocked_teachers = select(Teacher.id).where(Teacher.organization_id.in_(blocked))
+        enrollment_query = enrollment_query.where(Enrollment.teacher_id.not_in(blocked_teachers))
     result = await db.execute(enrollment_query)
     enrollments = result.scalars().all()
     

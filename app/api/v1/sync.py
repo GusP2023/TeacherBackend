@@ -21,6 +21,7 @@ from sqlalchemy import select, and_, or_
 from app.core.database import get_db
 from app.core.security import get_current_teacher
 from app.core.config import settings
+from app.services.academic_calendar import load_calendar
 from app.models import (
     Teacher,
     Student,
@@ -43,6 +44,21 @@ from app.schemas.sync import (
 )
 
 router = APIRouter()
+
+
+async def _sync_calendar(db: AsyncSession, organization_id: int | None) -> dict | None:
+    calendar = await load_calendar(db, organization_id)
+    if not calendar.years:
+        return None
+    return {
+        "years": [{"start_date": s, "end_date": e} for s, e in calendar.years],
+        "holidays": [{"date": d, "name": n} for d, n in sorted(calendar.holidays.items())],
+        "breaks": [
+            {"name": b.name, "start_date": b.start_date, "end_date": b.end_date,
+             "break_class_mode": b.break_class_mode.value}
+            for b in calendar.breaks
+        ],
+    }
 
 
 @router.post("/initial", response_model=InitialSyncResponse)
@@ -208,6 +224,7 @@ async def sync_initial(
         instruments=list(instruments),  # type: ignore
         notes=list(notes),  # type: ignore
         credit_transactions=list(credit_transactions),  # type: ignore
+        calendar=await _sync_calendar(db, current_teacher.organization_id),
         data_version=settings.CURRENT_DATA_VERSION,
         metadata=metadata,
     )
@@ -408,6 +425,7 @@ async def sync_delta(
         "valid_class_ids": list(valid_class_ids),
         "valid_attendance_ids": list(valid_attendance_ids),
         "valid_note_ids": list(valid_note_ids),
+        "calendar": await _sync_calendar(db, current_teacher.organization_id),
         "sync_timestamp": datetime.now().isoformat()
     }
 

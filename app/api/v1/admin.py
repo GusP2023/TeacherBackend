@@ -39,6 +39,7 @@ from app.core.database import get_db
 # pyrefly: ignore [missing-import]
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
+from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.security import (
     require_role,
     require_permission,
@@ -65,7 +66,7 @@ from app.models.enrollment import Enrollment, EnrollmentStatus, EnrollmentLevel
 from app.models.enrollment_note import EnrollmentNote
 from app.models.billing_period import BillingPeriod, BillingPeriodStatus
 from app.models.payment import Payment, PaymentConcept, PaymentMethod
-from app.services import credit_service
+from app.services import credit_service, license_service
 from app.models.credit_transaction import CreditTransaction, CreditTransactionSource, CreditTransactionReferenceType
 from app.models.personnel_payment import PersonnelPayment, PersonnelPaymentStatus
 from app.models.personnel_payment_audit import PersonnelPaymentAudit
@@ -128,6 +129,8 @@ from app.jobs.financial_jobs import generate_billing_periods
 from app.services.financial_generator import calculate_teacher_payment
 
 logger = logging.getLogger(__name__)
+
+from app.services import subscriptions
 
 router = APIRouter()
 
@@ -199,6 +202,8 @@ async def create_invitation(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Tu cuenta no está asociada a ninguna organización.",
         )
+
+    await subscriptions.ensure_can_add_staff(db, current_teacher.organization_id)
 
     normalized_email = await _validate_invitation_email(
         db=db,
@@ -397,6 +402,8 @@ async def create_org_staff(
         raw_email=data.email,
     )
 
+    await subscriptions.ensure_can_add_staff(db, organization_id)
+
     temporary_password = generate_temporary_password()
     new_teacher = Teacher(
         email=normalized_email,
@@ -407,6 +414,7 @@ async def create_org_staff(
         role=data.role,
         active=True,
         must_change_password=True,
+        is_superadmin=False,
         is_instructor=data.is_instructor,
         payment_mode=data.payment_mode,
         monthly_salary=data.monthly_salary,
@@ -473,7 +481,8 @@ async def list_org_students(
     current_teacher: Teacher = Depends(require_permission("students.view_enrollment")),
 ):
     """Lista todos los alumnos de la organización."""
-    if current_teacher.role == "teacher":
+    # Sin alcance organizacional (org.access_all_teachers) solo se ve lo propio
+    if not has_org_scope(current_teacher):
         if teacher_id is not None and teacher_id != current_teacher.id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
@@ -2168,6 +2177,10 @@ class DashboardKpis(BaseModel):
     classes_today_unmarked: int
     monthly_income: float
     monthly_income_pct_marked: int
+    # Cobrado efectivamente a alumnos en el mes actual (suma de Payment vigentes por payment_date).
+    # Opcional: clientes anteriores lo ignoran. `monthly_income` sigue siendo el valor de clases
+    # dictadas por tarifa del profesor (NO es lo cobrado).
+    monthly_collected: float | None = None
 
 
 class DashboardAlert(BaseModel):
@@ -2192,6 +2205,28 @@ class DashboardResponse(BaseModel):
     teachers: list[DashboardTeacher]
 
 
+async def _calculate_monthly_collected(db: AsyncSession, org_id: int, month_start: date) -> float:
+    """
+    Suma de lo cobrado a alumnos en el mes de `month_start` para la organización:
+    `Payment.amount` con `Payment.payment_date` dentro del mes calendario, excluyendo pagos
+    anulados (`voided_at` no nulo). La organización se resuelve por Payment → Enrollment → Teacher.
+    """
+    next_month_start = (month_start.replace(day=28) + timedelta(days=4)).replace(day=1)
+    result = await db.execute(
+        select(func.coalesce(func.sum(Payment.amount), 0))
+        .select_from(Payment)
+        .join(Enrollment, Enrollment.id == Payment.enrollment_id)
+        .join(Teacher, Teacher.id == Enrollment.teacher_id)
+        .where(
+            Teacher.organization_id == org_id,
+            Payment.voided_at.is_(None),
+            Payment.payment_date >= month_start,
+            Payment.payment_date < next_month_start,
+        )
+    )
+    return float(result.scalar_one() or 0)
+
+
 @router.get(
     "/dashboard",
     response_model=DashboardResponse,
@@ -2210,6 +2245,7 @@ async def get_dashboard(
                 classes_today_unmarked=0,
                 monthly_income=0.0,
                 monthly_income_pct_marked=0,
+                monthly_collected=0.0,
             ),
             alerts=[],
             teachers=[],
@@ -2344,6 +2380,8 @@ async def get_dashboard(
     )
     pending_credits = pending_credits_result.scalar_one() or 0
 
+    monthly_collected = await _calculate_monthly_collected(db, org_id, month_start)
+
     alerts: list[DashboardAlert] = []
     if overdue_classes > 0:
         alerts.append(DashboardAlert(
@@ -2437,6 +2475,7 @@ async def get_dashboard(
             classes_today_unmarked=classes_today_unmarked,
             monthly_income=monthly_income,
             monthly_income_pct_marked=monthly_income_pct_marked,
+            monthly_collected=monthly_collected,
         ),
         alerts=alerts,
         teachers=teacher_summaries,
@@ -2488,6 +2527,7 @@ _PERMISSION_LABELS: dict[str, tuple[str, str]] = {
     "org.manage_room_assignments": ("Asignar salas a horarios", "Puede asignar y reasignar salas físicas a los horarios de clases"),
     "org.manage_organization":    ("Gestionar organización",   "Puede ver y modificar la configuración general de la institución"),
     "org.access_all_teachers":    ("Acceso a datos de todos los profesores", "Permite acceder (según los demás permisos) a alumnos, inscripciones, horarios, clases y asistencias de otros profesores de la organización. Sin este permiso, solo se accede a lo propio."),
+    "org.manage_academic_years":  ("Gestionar año académico",  "Puede crear, abrir y cerrar gestiones y configurar recesos y feriados de la institución"),
 }
 
 
@@ -4240,6 +4280,7 @@ async def admin_update_class_attendance(
         )
 
     class_obj = await _get_class_for_org(db, class_id, current_teacher.organization_id)
+    await ensure_teacher_access(db, current_teacher, class_obj.teacher_id)
 
     _LICENSE = {AttendanceStatus.LICENSE}
 
@@ -4351,6 +4392,7 @@ async def admin_delete_class_attendance(
         )
 
     class_obj = await _get_class_for_org(db, class_id, current_teacher.organization_id)
+    await ensure_teacher_access(db, current_teacher, class_obj.teacher_id)
 
     if not class_obj.attendance:
         raise HTTPException(
@@ -4779,6 +4821,54 @@ async def list_availability(
 # PERSONNEL PAYMENTS
 # ════════════════════════════════════════════════════════════
 
+async def _find_overlapping_personnel_payments(
+    db: AsyncSession,
+    teacher_id: int,
+    period_from: date,
+    period_to: date,
+    exclude_payment_id: int | None = None,
+) -> list[PersonnelPayment]:
+    """
+    Liquidaciones del mismo profesor cuyo período se superpone con [period_from, period_to].
+
+    Superposición: `existing.period_from <= period_to AND existing.period_to >= period_from`
+    (extremos inclusivos: 01–15 y 16–31 son contiguos y NO se superponen; 01–15 y 15–31 sí).
+    Cuenta liquidaciones en cualquier estado (pending y paid). `exclude_payment_id` deja fuera
+    el propio registro al editar.
+    """
+    conditions = [
+        PersonnelPayment.teacher_id == teacher_id,
+        PersonnelPayment.period_from <= period_to,
+        PersonnelPayment.period_to >= period_from,
+    ]
+    if exclude_payment_id is not None:
+        conditions.append(PersonnelPayment.id != exclude_payment_id)
+
+    result = await db.execute(
+        select(PersonnelPayment).where(*conditions).order_by(PersonnelPayment.period_from)
+    )
+    return list(result.scalars().all())
+
+
+def _format_overlap_message(
+    period_from: date,
+    period_to: date,
+    overlaps: list[PersonnelPayment],
+) -> str:
+    """Mensaje en español que nombra las fechas ya liquidadas (dd/mm/aaaa)."""
+    fmt = lambda d: d.strftime("%d/%m/%Y")  # noqa: E731
+    status_labels = {"pending": "pendiente", "paid": "pagada"}
+    parts = []
+    for p in overlaps:
+        raw_status = getattr(p.status, "value", p.status)
+        label = status_labels.get(str(raw_status), str(raw_status))
+        parts.append(f"{fmt(p.period_from)} al {fmt(p.period_to)} ({label})")
+    return (
+        f"El período {fmt(period_from)} al {fmt(period_to)} se superpone con fechas ya "
+        f"liquidadas de este profesor: {'; '.join(parts)}."
+    )
+
+
 # ────────────────────────────────────────────────────
 # POST /admin/personnel-payments/preview
 # ────────────────────────────────────────────────────
@@ -4806,9 +4896,18 @@ async def preview_personnel_payment(
 
     calc = await calculate_teacher_payment(db, teacher, body.period_from, body.period_to)
 
+    # Aviso de superposición con liquidaciones existentes (el panel impide confirmar si viene)
+    overlaps = await _find_overlapping_personnel_payments(
+        db, teacher.id, body.period_from, body.period_to
+    )
+    overlap_warning = (
+        _format_overlap_message(body.period_from, body.period_to, overlaps) if overlaps else None
+    )
+
     return PersonnelPaymentPreviewResponse(
         teacher_id=teacher.id,
         teacher_name=teacher.name,
+        overlap_warning=overlap_warning,
         **calc,
     )
 
@@ -4840,18 +4939,14 @@ async def create_personnel_payment(
     if body.period_from > body.period_to:
         raise HTTPException(status_code=400, detail="period_from debe ser anterior o igual a period_to.")
 
-    # Verificar que no exista ya un pago para este período exacto
-    existing = await db.execute(
-        select(PersonnelPayment).where(
-            PersonnelPayment.teacher_id == teacher.id,
-            PersonnelPayment.period_from == body.period_from,
-            PersonnelPayment.period_to   == body.period_to,
-        )
+    # Bloquear períodos superpuestos (incluye el período exacto duplicado)
+    overlaps = await _find_overlapping_personnel_payments(
+        db, teacher.id, body.period_from, body.period_to
     )
-    if existing.scalar_one_or_none():
+    if overlaps:
         raise HTTPException(
             status_code=409,
-            detail="Ya existe un pago para este profesor y período."
+            detail=_format_overlap_message(body.period_from, body.period_to, overlaps),
         )
 
     calc = await calculate_teacher_payment(db, teacher, body.period_from, body.period_to)
@@ -4998,6 +5093,25 @@ async def update_personnel_payment(
     if new_period_from > new_period_to:
         raise HTTPException(status_code=400, detail="period_from debe ser anterior o igual a period_to.")
 
+    # Solo si el período realmente cambia: editar notas/ajuste (o reenviar el mismo período) no
+    # debe bloquearse por superposiciones históricas ya existentes.
+    period_changed = (
+        new_period_from != payment.period_from or new_period_to != payment.period_to
+    )
+    if period_changed:
+        overlaps = await _find_overlapping_personnel_payments(
+            db,
+            payment.teacher_id,
+            new_period_from,
+            new_period_to,
+            exclude_payment_id=payment.id,
+        )
+        if overlaps:
+            raise HTTPException(
+                status_code=409,
+                detail=_format_overlap_message(new_period_from, new_period_to, overlaps),
+            )
+
     if recalculate:
         teacher = await _get_staff_for_org(db, payment.teacher_id, current_teacher.organization_id)
         calc = await calculate_teacher_payment(db, teacher, new_period_from, new_period_to)
@@ -5013,7 +5127,15 @@ async def update_personnel_payment(
 
     payment.total_amount = payment.amount_calculated + payment.adjustment
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # UniqueConstraint(teacher_id, period_from, period_to): carrera con otra edición/creación
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Ya existe una liquidación de este profesor para ese período.",
+        )
     await db.refresh(payment)
     return payment
 
@@ -7107,6 +7229,7 @@ async def suspend_admin_enrollment(
     enrollment.suspended_until = data.suspended_until
     enrollment.suspended_at = date.today()
     enrollment.suspended_reason = data.suspended_reason
+    await license_service.revert_break_licenses(db, enrollment.id, date.today())
 
     await db.commit()
     await db.refresh(enrollment)
@@ -7200,6 +7323,7 @@ async def withdraw_admin_enrollment(
 
     enrollment.status = EnrollmentStatus.WITHDRAWN
     enrollment.withdrawn_date = data.withdrawn_date
+    await license_service.revert_break_licenses(db, enrollment.id, data.withdrawn_date or date.today())
 
     await db.commit()
     await db.refresh(enrollment)
@@ -7354,7 +7478,8 @@ async def get_admin_agenda(
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(require_permission("students.view_enrollment")),
 ):
-    if current_teacher.role == "teacher":
+    # Sin alcance organizacional (org.access_all_teachers) solo se ve lo propio
+    if not has_org_scope(current_teacher):
         if teacher_id is not None and teacher_id != current_teacher.id:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

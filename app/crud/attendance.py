@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.enrollment import Enrollment
 from app.models.class_model import Class, ClassStatus
-from app.services import credit_service
+from app.services import credit_service, license_service
 from app.models.credit_transaction import CreditTransactionSource, CreditTransactionReferenceType
 from app.schemas.attendance import AttendanceCreate, AttendanceUpdate
 
@@ -97,14 +97,7 @@ async def create(db: AsyncSession, attendance_data: AttendanceCreate) -> Attenda
         enrollment = result.scalar_one_or_none()
 
         if enrollment:
-            await credit_service.apply(
-                db=db,
-                enrollment=enrollment,
-                amount=1,
-                source_type=CreditTransactionSource.LICENSE,
-                reference_id=attendance.id,
-                reference_type=CreditTransactionReferenceType.ATTENDANCE,
-            )
+            await license_service.add_license_credit(db, attendance.id, enrollment)
 
     await db.commit()
     await db.refresh(attendance)

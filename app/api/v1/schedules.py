@@ -55,18 +55,13 @@ async def list_schedules(
         Lista de horarios (templates recurrentes) del profesor
     """
     if teacher_id is not None:
-        if current_teacher.organization_id:
-            teacher_obj = await db.get(Teacher, teacher_id)
-            if not teacher_obj or teacher_obj.organization_id != current_teacher.organization_id:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="No tienes permiso para ver los horarios de este profesor"
-                )
-        elif teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver los horarios de otro profesor"
-            )
+        # Otro profesor distinto al propio: requiere alcance org.access_all_teachers
+        await ensure_teacher_access(
+            db,
+            current_teacher,
+            teacher_id,
+            detail="No tienes permiso para ver los horarios de este profesor",
+        )
         target_teacher_id = teacher_id
     else:
         target_teacher_id = current_teacher.id
@@ -283,21 +278,13 @@ async def create_schedule(
             detail=f"Inscripción {schedule_data.enrollment_id} no encontrada"
         )
 
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para crear horarios en esta inscripción"
-            )
-        schedule_data.teacher_id = enrollment_obj.teacher_id
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para crear horarios en esta inscripción"
-            )
-        schedule_data.teacher_id = current_teacher.id
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para crear horarios en esta inscripción",
+    )
+    schedule_data.teacher_id = enrollment_obj.teacher_id
 
     # Crear el horario (con validación de conflictos)
     try:
@@ -345,19 +332,12 @@ async def get_enrollment_schedules(
             detail=f"Inscripción {enrollment_id} no encontrada"
         )
     
-    if current_teacher.organization_id:
-        enrollment_teacher = await db.get(Teacher, enrollment_obj.teacher_id)
-        if not enrollment_teacher or enrollment_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
-    else:
-        if enrollment_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver esta inscripción"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        enrollment_obj.teacher_id,
+        detail="No tienes permiso para ver esta inscripción",
+    )
     
     schedules = await schedule.get_by_enrollment(db, enrollment_id)
     
@@ -393,19 +373,12 @@ async def get_schedule(
             detail=f"Horario {schedule_id} no encontrado"
         )
     
-    if current_teacher.organization_id:
-        schedule_teacher = await db.get(Teacher, schedule_obj.teacher_id)
-        if not schedule_teacher or schedule_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver este horario"
-            )
-    else:
-        if schedule_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para ver este horario"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        schedule_obj.teacher_id,
+        detail="No tienes permiso para ver este horario",
+    )
     
     return schedule_obj
 
@@ -447,19 +420,12 @@ async def update_schedule(
             detail=f"Horario {schedule_id} no encontrado"
         )
     
-    if current_teacher.organization_id:
-        schedule_teacher = await db.get(Teacher, schedule_obj.teacher_id)
-        if not schedule_teacher or schedule_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar este horario"
-            )
-    else:
-        if schedule_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para actualizar este horario"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        schedule_obj.teacher_id,
+        detail="No tienes permiso para actualizar este horario",
+    )
     
     # Actualizar (con validación de conflictos si cambia día/hora/duración)
     try:
@@ -512,19 +478,12 @@ async def remove_schedule_with_date(
             detail="Horario no encontrado"
         )
     
-    if current_teacher.organization_id:
-        schedule_teacher = await db.get(Teacher, schedule_obj.teacher_id)
-        if not schedule_teacher or schedule_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar este horario"
-            )
-    else:
-        if schedule_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para eliminar este horario"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        schedule_obj.teacher_id,
+        detail="No tienes permiso para eliminar este horario",
+    )
     
     # Verificar que está activo
     # if not schedule_obj.active:
@@ -594,13 +553,12 @@ async def reactivate_schedule_endpoint(
     if not schedule_obj:
         raise HTTPException(status_code=404, detail="Horario no encontrado")
 
-    if current_teacher.organization_id:
-        schedule_teacher = await db.get(Teacher, schedule_obj.teacher_id)
-        if not schedule_teacher or schedule_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(status_code=403, detail="No tienes permiso para modificar este horario")
-    else:
-        if schedule_obj.teacher_id != current_teacher.id:
-            raise HTTPException(status_code=403, detail="No tienes permiso para modificar este horario")
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        schedule_obj.teacher_id,
+        detail="No tienes permiso para modificar este horario",
+    )
 
     teacher_id = schedule_obj.teacher_id
 
@@ -678,19 +636,12 @@ async def change_schedule_endpoint(
             detail="Horario no encontrado"
         )
 
-    if current_teacher.organization_id:
-        schedule_teacher = await db.get(Teacher, schedule_obj.teacher_id)
-        if not schedule_teacher or schedule_teacher.organization_id != current_teacher.organization_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar este horario"
-            )
-    else:
-        if schedule_obj.teacher_id != current_teacher.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="No tienes permiso para modificar este horario"
-            )
+    await ensure_teacher_access(
+        db,
+        current_teacher,
+        schedule_obj.teacher_id,
+        detail="No tienes permiso para modificar este horario",
+    )
 
     # Verificar que está activo
     if not schedule_obj.active:

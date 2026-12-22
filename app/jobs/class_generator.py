@@ -25,14 +25,17 @@ FUNCIONES PRINCIPALES:
 import logging
 from datetime import date, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, update, delete, insert
+from sqlalchemy import select, and_, or_, update, delete, insert, func
 from sqlalchemy.exc import MultipleResultsFound
 
 from app.models.schedule import Schedule, DayOfWeek
 from app.models.class_model import Class, ClassStatus, ClassType
 from app.models.enrollment import Enrollment, EnrollmentStatus
-from app.models.attendance import Attendance
-from app.core.holidays import is_holiday
+from app.models.academic import AcademicBreak, BreakClassMode
+from app.models.attendance import Attendance, AttendanceStatus
+from app.models.teacher import Teacher
+from app.services import license_service, subscriptions
+from app.services.academic_calendar import load_calendar
 from sqlalchemy import exists
 
 logger = logging.getLogger(__name__)
@@ -239,11 +242,37 @@ async def _generate_classes_for_schedule(
             )
             return stats
 
+    # Feriados y recesos de la organización del profesor (o los nacionales si no tiene gestión)
+    teacher = await db.get(Teacher, schedule.teacher_id)
+    calendar = await load_calendar(db, teacher.organization_id if teacher else None)
+    today = date.today()
+
     # Generar clases semana por semana
     classes_to_insert = []
+    license_dates = []  # (fecha, receso en modo licencia)
     while current_date <= end_date:
-        # Verificar si es feriado
-        if is_holiday(current_date):
+        # Feriado (tiene prioridad sobre el receso) o receso sin clases
+        academic_break = None if calendar.is_holiday(current_date) else calendar.break_for(current_date)
+        if calendar.is_holiday(current_date) or (
+            academic_break and academic_break.break_class_mode == BreakClassMode.NO_GENERATE
+        ):
+            stats["skipped"] += 1
+            current_date += timedelta(weeks=1)
+            continue
+
+        # Licencia solo desde hoy y con la ventana de anticipación abierta; si no, clase normal
+        # (el job diario la convierte en licencia al abrirse la ventana)
+        if academic_break and current_date >= today and calendar.license_open(academic_break, today):
+            license_dates.append((current_date, academic_break))
+            current_date += timedelta(weeks=1)
+            continue
+
+        # Semana del receso ya cubierta por licencias (cambio de horario): no dejar otra sin marcar
+        if (
+            academic_break
+            and academic_break.break_class_mode == BreakClassMode.LICENSE
+            and await _week_covered(db, enrollment.id, current_date, academic_break)
+        ):
             stats["skipped"] += 1
             current_date += timedelta(weeks=1)
             continue
@@ -301,7 +330,81 @@ async def _generate_classes_for_schedule(
         except Exception as e:
           stats["errors"].append(f"Error al insertar clases: {str(e)}")
 
+    for day, academic_break in license_dates:
+        try:
+            async with db.begin_nested():
+                created = await _create_license_class(db, schedule, enrollment, day, academic_break)
+            stats["created" if created else "skipped"] += 1
+        except Exception as e:
+            stats["errors"].append(f"Error al generar licencia de receso ({day}): {str(e)}")
+
     return stats
+
+
+async def _week_covered(db: AsyncSession, enrollment_id: int, day: date, academic_break: AcademicBreak) -> bool:
+    """True si esa semana del receso ya tiene tantas licencias como horarios activos."""
+    monday = day - timedelta(days=day.weekday())
+    week_licenses = (await db.execute(
+        select(func.count()).select_from(Class)
+        .join(Attendance, Attendance.class_id == Class.id)
+        .where(
+            Class.enrollment_id == enrollment_id,
+            Class.type == ClassType.REGULAR,
+            Class.date >= max(monday, academic_break.start_date),
+            Class.date <= min(monday + timedelta(days=6), academic_break.end_date),
+            Attendance.status == AttendanceStatus.LICENSE,
+        )
+    )).scalar_one()
+    active_schedules = (await db.execute(
+        select(func.count()).select_from(Schedule).where(
+            Schedule.enrollment_id == enrollment_id, Schedule.active == True
+        )
+    )).scalar_one()
+    return week_licenses >= active_schedules
+
+
+async def _create_license_class(
+    db: AsyncSession,
+    schedule: Schedule,
+    enrollment: Enrollment,
+    day: date,
+    academic_break: AcademicBreak,
+) -> bool:
+    """
+    Crea la clase de un receso en modo licencia y le registra la licencia con su crédito.
+    Devuelve False si ya existe o si la semana ya tiene tantas licencias como horarios
+    (así un cambio de hora o de día no regala otro crédito).
+    """
+    exists = (await db.execute(
+        select(Class.id).where(
+            Class.enrollment_id == enrollment.id,
+            Class.date == day,
+            Class.time == schedule.time,
+            Class.type == ClassType.REGULAR,
+        ).limit(1)
+    )).scalars().first()
+    if exists is not None:
+        return False
+
+    if await _week_covered(db, enrollment.id, day, academic_break):
+        return False
+
+    class_obj = Class(
+        schedule_id=schedule.id,
+        enrollment_id=enrollment.id,
+        teacher_id=schedule.teacher_id,
+        date=day,
+        time=schedule.time,
+        duration=schedule.duration,
+        status=ClassStatus.SCHEDULED,
+        type=ClassType.REGULAR,
+        format=enrollment.format,
+        room_id=schedule.room_id,
+    )
+    db.add(class_obj)
+    await db.flush()
+    await license_service.grant_break_license(db, class_obj, enrollment, academic_break)
+    return True
 
 
 # ============================================
@@ -323,11 +426,14 @@ async def generate_monthly_classes(db: AsyncSession, from_date: date | None = No
     if from_date is None:
         from_date = date.today()
 
-    result = await db.execute(
-        select(Enrollment).where(
-            Enrollment.status == EnrollmentStatus.ACTIVE
+    query = select(Enrollment).where(Enrollment.status == EnrollmentStatus.ACTIVE)
+    # Escuelas con la suscripción vencida o suspendida: sin generación automática
+    blocked = await subscriptions.read_only_org_ids(db)
+    if blocked:
+        query = query.join(Teacher, Teacher.id == Enrollment.teacher_id).where(
+            or_(Teacher.organization_id.is_(None), Teacher.organization_id.not_in(blocked))
         )
-    )
+    result = await db.execute(query)
     enrollments = result.scalars().all()
 
     logger.info(f"generate_monthly_classes: procesando {len(enrollments)} enrollments desde {from_date}")
