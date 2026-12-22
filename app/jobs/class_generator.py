@@ -34,6 +34,7 @@ from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.academic import AcademicBreak, BreakClassMode
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.teacher import Teacher
+from app.services import room_periods
 from app.services import license_service, subscriptions
 from app.services.academic_calendar import load_calendar
 from sqlalchemy import exists
@@ -246,6 +247,8 @@ async def _generate_classes_for_schedule(
     teacher = await db.get(Teacher, schedule.teacher_id)
     calendar = await load_calendar(db, teacher.organization_id if teacher else None)
     today = date.today()
+    # Salas por período y salas no disponibles
+    periods, outages = await room_periods.rules_for(db, schedule, teacher.organization_id if teacher else None)
 
     # Generar clases semana por semana
     classes_to_insert = []
@@ -287,7 +290,7 @@ async def _generate_classes_for_schedule(
             'status': ClassStatus.SCHEDULED,
             'type': ClassType.REGULAR,
             'format': enrollment.format,
-            'room_id': schedule.room_id,
+            'room_id': room_periods.effective_room(schedule, current_date, periods, outages),
         })
 
         # Avanzar una semana
@@ -389,6 +392,7 @@ async def _create_license_class(
     if await _week_covered(db, enrollment.id, day, academic_break):
         return False
 
+    teacher = await db.get(Teacher, schedule.teacher_id)
     class_obj = Class(
         schedule_id=schedule.id,
         enrollment_id=enrollment.id,
@@ -399,7 +403,9 @@ async def _create_license_class(
         status=ClassStatus.SCHEDULED,
         type=ClassType.REGULAR,
         format=enrollment.format,
-        room_id=schedule.room_id,
+        room_id=room_periods.effective_room(
+            schedule, day, *await room_periods.rules_for(db, schedule, teacher.organization_id if teacher else None)
+        ),
     )
     db.add(class_obj)
     await db.flush()

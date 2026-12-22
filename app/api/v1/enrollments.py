@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
+from app.services import institution
 from app.crud import enrollment, student, instrument
 from app.models.teacher import Teacher
 from app.models.enrollment import Enrollment
@@ -162,6 +163,12 @@ async def create_enrollment(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"El instrumento '{instrument_obj.name}' no está disponible"
         )
+
+    if getattr(instrument_obj, "organization_id", None) not in (None, current_teacher.organization_id):
+        raise HTTPException(status_code=400, detail="Materia no encontrada.")
+    if not enrollment_data.level:
+        profile = await institution.get_profile(db, current_teacher.organization_id)
+        enrollment_data.level = profile["levels"][0]
     
     # NO sobrescribir teacher_id aquí: ya fue validado arriba
     # Si el admin seleccionó un profesor válido, se respeta ese teacher_id
@@ -281,6 +288,8 @@ async def update_enrollment(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"El instrumento '{instrument_obj.name}' no está disponible"
             )
+        if getattr(instrument_obj, "organization_id", None) not in (None, current_teacher.organization_id):
+            raise HTTPException(status_code=400, detail="Materia no encontrada.")
 
     # Validar nuevo profesor si se está cambiando
     if enrollment_data.teacher_id is not None:

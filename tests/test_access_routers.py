@@ -307,7 +307,7 @@ class EnrollmentsTests(MatrixMixin, unittest.IsolatedAsyncioTestCase):
 
     async def test_create_enrollment_checks_student_owner_and_teacher(self) -> None:
         async def invoke(db: _FakeDB, me: Any, owner: int) -> Any:
-            data = SimpleNamespace(student_id=5, teacher_id=None, instrument_id=2)
+            data = SimpleNamespace(student_id=5, teacher_id=None, instrument_id=2, level="Elemental")
             with patch.object(E.student, "get", new=AsyncMock(return_value=SimpleNamespace(teacher_id=owner))), \
                  patch.object(E.instrument, "get", new=AsyncMock(return_value=SimpleNamespace(active=True, name="Piano"))), \
                  patch.object(E.enrollment, "create", new=AsyncMock(return_value=SimpleNamespace(id=1))), \

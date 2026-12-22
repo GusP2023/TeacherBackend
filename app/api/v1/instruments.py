@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.security import get_current_teacher
 from app.crud import instrument
+from app.services import institution
 from app.models.teacher import Teacher
 from app.schemas.instrument import InstrumentResponse
 
@@ -42,7 +43,7 @@ async def list_instruments(
             {"id": 3, "name": "Canto", "active": true, ...}
         ]
     """
-    instruments = await instrument.get_active(db)
+    instruments = await institution.catalog(db, current_teacher.organization_id)
     
     return instruments
 
@@ -71,7 +72,7 @@ async def get_instrument(
     """
     instrument_obj = await instrument.get(db, instrument_id)
     
-    if not instrument_obj:
+    if not instrument_obj or instrument_obj.organization_id not in (None, current_teacher.organization_id):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Instrumento {instrument_id} no encontrado"

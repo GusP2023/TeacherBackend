@@ -22,6 +22,8 @@ from app.core.database import get_db
 from app.core.security import get_current_teacher
 from app.core.config import settings
 from app.services.academic_calendar import load_calendar
+from app.services import institution
+from app.schemas.instrument import InstrumentResponse
 from app.models import (
     Teacher,
     Student,
@@ -162,9 +164,7 @@ async def sync_initial(
     # ========================================
     # 6. CARGAR INSTRUMENTOS
     # ========================================
-    instruments_query = select(Instrument)
-    instruments_result = await db.execute(instruments_query)
-    instruments = instruments_result.scalars().all()
+    profile, instruments = await institution.sync_payload(db, current_teacher.organization_id)
 
     # ========================================
     # 7. CARGAR NOTAS DEL PROFESOR
@@ -225,6 +225,7 @@ async def sync_initial(
         notes=list(notes),  # type: ignore
         credit_transactions=list(credit_transactions),  # type: ignore
         calendar=await _sync_calendar(db, current_teacher.organization_id),
+        institution=profile,
         data_version=settings.CURRENT_DATA_VERSION,
         metadata=metadata,
     )
@@ -410,6 +411,7 @@ async def sync_delta(
     )
     valid_attendance_ids = [row[0] for row in valid_att_result.all()]
 
+    profile, instruments = await institution.sync_payload(db, current_teacher.organization_id)
     return {
         "needs_full_sync": False,
         "schedules": {
@@ -426,6 +428,8 @@ async def sync_delta(
         "valid_attendance_ids": list(valid_attendance_ids),
         "valid_note_ids": list(valid_note_ids),
         "calendar": await _sync_calendar(db, current_teacher.organization_id),
+        "institution": profile,
+        "instruments": [InstrumentResponse.model_validate(s) for s in instruments],
         "sync_timestamp": datetime.now().isoformat()
     }
 

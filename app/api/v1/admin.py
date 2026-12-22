@@ -62,7 +62,10 @@ from app.models.schedule import DayOfWeek, Schedule
 from app.models.student import Student
 from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
-from app.models.enrollment import Enrollment, EnrollmentStatus, EnrollmentLevel
+from app.models.enrollment import Enrollment, EnrollmentStatus
+from app.services import institution, room_periods
+from sqlalchemy import delete as sql_delete
+from app.models.room_period import RoomPeriod
 from app.models.enrollment_note import EnrollmentNote
 from app.models.billing_period import BillingPeriod, BillingPeriodStatus
 from app.models.payment import Payment, PaymentConcept, PaymentMethod
@@ -1117,6 +1120,7 @@ async def admin_update_teacher_instruments(
         if not target:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Teacher no encontrado en tu organización.")
 
+        await institution.ensure_subjects_usable(db, current_teacher.organization_id, data.instrument_ids)
         instr_res = await db.execute(select(Instrument).where(Instrument.id.in_(data.instrument_ids)))
         instruments = instr_res.scalars().all()
         if len(instruments) != len(data.instrument_ids):
@@ -2987,6 +2991,7 @@ async def create_room(
     db.add(room)
     if data.instrument_ids:
         unique_instrument_ids = list(dict.fromkeys(data.instrument_ids))
+        await institution.ensure_subjects_usable(db, current_teacher.organization_id, unique_instrument_ids)
         instr_res = await db.execute(select(Instrument).where(Instrument.id.in_(unique_instrument_ids)))
         instruments = instr_res.scalars().all()
         if len(instruments) != len(unique_instrument_ids):
@@ -3132,6 +3137,7 @@ async def update_room(
         room.capacity = data.capacity
 
     if data.instrument_ids is not None:
+        await institution.ensure_subjects_usable(db, current_teacher.organization_id, data.instrument_ids)
         room.instruments = await _load_instruments_by_ids(db, data.instrument_ids)
 
     if data.active is not None and data.active is False:
@@ -3150,6 +3156,7 @@ async def update_room(
             )
         )
 
+        await db.execute(sql_delete(RoomPeriod).where(RoomPeriod.room_id == room.id))
         if active_schedules_count or future_classes_count:
             await db.execute(
                 update(Schedule)
@@ -3463,6 +3470,8 @@ async def update_schedule_room(
             )
             .values(room_id=data.room_id)
         )
+        await db.flush()
+        await room_periods.apply_to_classes(db, schedule, datetime_date.today())
 
     await db.commit()
     await db.refresh(schedule)
@@ -7160,7 +7169,7 @@ async def update_admin_enrollment(
     update_data = data.model_dump(exclude_unset=True)
     for field, value in update_data.items():
         if field == "level" and value is not None:
-            enrollment.level = EnrollmentLevel(value)
+            enrollment.level = value.strip()[:50]
         elif field == "credits":
             pass  # se maneja abajo
         elif field != "notes":

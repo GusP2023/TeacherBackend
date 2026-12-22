@@ -7,6 +7,9 @@ from datetime import date, time
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, update as sql_update, and_, or_, func, extract
 from sqlalchemy.orm import selectinload
+from app.models.room_period import RoomPeriod
+from app.models.teacher import Teacher
+from app.services import room_periods
 from app.services import license_service
 from app.models.schedule import Schedule, DayOfWeek
 from app.models.attendance import Attendance
@@ -405,6 +408,8 @@ async def update(
             )
             .values(room_id=update_data.get('room_id'))
         )
+        await db.flush()
+        await room_periods.apply_to_classes(db, schedule_obj, date.today())
 
     await db.commit()
     await db.refresh(schedule_obj)
@@ -995,6 +1000,25 @@ async def reactivate_schedule(
     }
 
 
+async def _carry_rooms(db: AsyncSession, old: Schedule, new: Schedule, change_from: date) -> None:
+    """El horario nuevo conserva la sala (si está libre) y las salas por período vigentes."""
+    teacher = await db.get(Teacher, new.teacher_id)
+    if old.room_id is not None and teacher is not None and teacher.organization_id is not None:
+        occupancy = await room_periods.Occupancy.load(db, teacher.organization_id, change_from, None)
+        item = next((s for s in occupancy.schedules if s.id == new.id), None)
+        days = [d for d in room_periods.occurrences(new, change_from, None) if d >= date.today()]
+        if item is not None and not occupancy.conflict(old.room_id, item, days, ignore_schedules={new.id, old.id}):
+            new.room_id = old.room_id
+    periods = (await db.execute(select(RoomPeriod).where(RoomPeriod.schedule_id == old.id))).scalars().all()
+    for p in periods:
+        if p.end_date is None or p.end_date >= change_from:
+            db.add(RoomPeriod(
+                organization_id=p.organization_id, schedule_id=new.id, room_id=p.room_id,
+                start_date=max(p.start_date, change_from), end_date=p.end_date, outage_id=p.outage_id,
+            ))
+    await db.flush()
+
+
 async def change_schedule(
     db: AsyncSession,
     schedule_id: int,
@@ -1149,6 +1173,8 @@ async def change_schedule(
     )
     db.add(new_schedule)
     await db.flush()  # Para obtener el ID del nuevo schedule
+
+    await _carry_rooms(db, old_schedule, new_schedule, change_from)
 
     # 8. Generar clases desde change_from
     # Requerimiento: siempre generar hasta hoy + 2 meses, independientemente de change_from

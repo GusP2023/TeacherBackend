@@ -181,8 +181,8 @@ class Enrollment(Base, TimestampMixin):
         comment="Estado de la inscripción: activo, suspendido o retirado"
     )
     
-    level: Mapped[EnrollmentLevel | None] = mapped_column(
-        SQLEnum(EnrollmentLevel, native_enum=False, values_callable=lambda x: [e.value for e in x]),
+    level: Mapped[str | None] = mapped_column(
+        String(50),
         nullable=True,
         comment="Nivel de aprendizaje del alumno en este instrumento"
     )

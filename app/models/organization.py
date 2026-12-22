@@ -6,7 +6,8 @@ El aislamiento de datos entre escuelas se garantiza filtrando por
 organization_id en cada query de los endpoints.
 """
 
-from sqlalchemy import String, Boolean, Text
+from sqlalchemy import JSON, String, Boolean, Text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List, TYPE_CHECKING
 
@@ -83,6 +84,9 @@ class Organization(Base, TimestampMixin):
         nullable=True,
         comment="Notas internas (uso del SaaS admin)"
     )
+
+    # Tipo de institución y sus preferencias (ver services/institution.py)
+    profile: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB, "postgresql"), nullable=True)
 
     # ── Relaciones ──────────────────────────────────────────────────────
     teachers: Mapped[List["Teacher"]] = relationship(

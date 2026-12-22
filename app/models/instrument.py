@@ -14,7 +14,7 @@ Características:
 - Permite agregar nuevos instrumentos sin afectar datos históricos
 """
 
-from sqlalchemy import String, Boolean
+from sqlalchemy import String, Boolean, ForeignKey, Index, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List, TYPE_CHECKING
 
@@ -52,6 +52,12 @@ class Instrument(Base, TimestampMixin):
         instrument.active = False
     """
     __tablename__ = "instruments"
+    __table_args__ = (
+        # El nombre no se repite dentro de una escuela (ni en el catálogo común)
+        Index(
+            "uq_instruments_org_name", text("coalesce(organization_id, 0)"), "name", unique=True,
+        ),
+    )
 
     # ========================================
     # CAMPOS PRINCIPALES
@@ -65,7 +71,6 @@ class Instrument(Base, TimestampMixin):
     
     name: Mapped[str] = mapped_column(
         String(100), 
-        unique=True,      # No puede haber instrumentos con el mismo nombre
         nullable=False,
         index=True,       # Indexado para búsquedas rápidas
         comment="Nombre del instrumento (ej: Piano, Guitarra, Violín, Canto)"
@@ -77,6 +82,11 @@ class Instrument(Base, TimestampMixin):
         nullable=False,
         index=True,       # Indexado para filtrar instrumentos activos
         comment="Indica si el instrumento está disponible para nuevas inscripciones"
+    )
+
+    # NULL = catálogo común (música); con valor, materia propia de esa escuela
+    organization_id: Mapped[int | None] = mapped_column(
+        ForeignKey("organizations.id", ondelete="CASCADE"), nullable=True, index=True
     )
 
     # ========================================

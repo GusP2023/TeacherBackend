@@ -34,7 +34,8 @@ class EnrollmentBase(BaseModel):
     """
     student_id: int = Field(..., gt=0)
     instrument_id: int = Field(..., gt=0)
-    level: EnrollmentLevel = EnrollmentLevel.ELEMENTAL
+    # Sin nivel: se usa el primero de la escuela
+    level: str | None = Field(default=None, max_length=50)
     credits: int = Field(default=0, ge=0)  # ge=0 → greater or equal (>=0)
     format: ClassFormat = ClassFormat.INDIVIDUAL  # Formato de clases por defecto
     manual_credit_dates: List[str] = Field(
@@ -86,7 +87,7 @@ class EnrollmentUpdate(BaseModel):
     Todos opcionales para actualizar solo lo necesario.
     """
     status: EnrollmentStatus | None = None
-    level: EnrollmentLevel | None = None
+    level: str | None = Field(None, max_length=50)
     credits: int | None = Field(None, ge=0)
     credits_note: str | None = Field(
         None,

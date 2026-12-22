@@ -156,6 +156,8 @@ class InitialSyncResponse(BaseModel):
     notes: List[EnrollmentNoteResponse]
     credit_transactions: List[CreditTransactionResponse]
     calendar: Optional[SyncCalendar] = None
+    # Perfil de la institución (nombre de la materia, niveles, duración y horario)
+    institution: Optional[dict] = None
     data_version: int
     metadata: SyncMetadata
 
@@ -184,6 +186,9 @@ class DeltaSyncResponse(BaseModel):
     valid_attendance_ids: List[int] = [] # IDs de todas las asistencias reales del profesor
     valid_note_ids: List[int] = [] # IDs de todas las notas reales del profesor
     calendar: Optional[SyncCalendar] = None
+    # Perfil de la institución (nombre de la materia, niveles, duración y horario)
+    institution: Optional[dict] = None
+    instruments: Optional[List[InstrumentResponse]] = None
     sync_timestamp: str
 
 

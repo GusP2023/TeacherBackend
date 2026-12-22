@@ -64,6 +64,7 @@ from .schedule import (
 from .branch import Branch
 from .branch_hours import BranchHours
 from .room import Room
+from .room_period import RoomOutage, RoomPeriod
 from .event import Event, EVENT_TYPES
 
 from .class_model import (

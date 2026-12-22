@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, update
 
 from app.core.access_scope import ensure_teacher_access
+from app.services import institution
 from app.crud import student, enrollment, schedule, class_crud, attendance
 from app.models.attendance import Attendance
 from app.models.enrollment import Enrollment
@@ -165,6 +166,10 @@ class BatchProcessor:
             # ==========================================
             elif op.type == "CREATE_ENROLLMENT":
                 schema = EnrollmentCreate(**payload_data)
+                org_id = self.current_teacher.organization_id if self.current_teacher else None
+                await institution.ensure_subjects_usable(self.db, org_id, [schema.instrument_id])
+                if not schema.level:
+                    schema.level = (await institution.get_profile(self.db, org_id))["levels"][0]
                 obj = await enrollment.create(self.db, schema)
                 result_id = obj.id
 

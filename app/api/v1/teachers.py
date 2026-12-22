@@ -13,6 +13,7 @@ from app.core.logging import log_event, Actions
 from app.core.security import get_current_teacher, get_password_hash, verify_password
 from app.core.permissions import resolve_permissions
 from app.crud import teacher
+from app.services import institution
 from app.models.teacher import Teacher
 from app.models.instrument import Instrument
 from app.schemas.teacher import TeacherUpdate, TeacherResponse, ChangePasswordRequest
@@ -183,6 +184,7 @@ async def update_my_instruments(
     Reemplaza la lista completa de instrumentos del profesor.
     Enviar lista vacía [] quita todos los instrumentos.
     """
+    await institution.ensure_subjects_usable(db, current_teacher.organization_id, data.instrument_ids)
     result = await db.execute(
         select(Instrument).where(Instrument.id.in_(data.instrument_ids))
     )

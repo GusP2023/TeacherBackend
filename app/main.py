@@ -65,6 +65,8 @@ from app.api.v1 import (
     notes_router,
     superadmin_router,
     academic_router,
+    institution_router,
+    room_periods_router,
 )
 
 # ========================================
@@ -308,6 +310,8 @@ async def health_check():
 
 app.include_router(auth_router,        prefix=f"{settings.API_V1_PREFIX}/auth",        tags=["Authentication"])
 app.include_router(admin_router,       prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Admin"])
+app.include_router(institution_router, prefix=f"{settings.API_V1_PREFIX}/institution",  tags=["Institution"])
+app.include_router(room_periods_router, prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Rooms"])
 app.include_router(academic_router,    prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Academic"])
 app.include_router(superadmin_router,  prefix=f"{settings.API_V1_PREFIX}/superadmin",   tags=["Superadmin"])
 app.include_router(teachers_router,    prefix=f"{settings.API_V1_PREFIX}/teachers",     tags=["Teachers"])
