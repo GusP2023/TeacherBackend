@@ -13,6 +13,7 @@ from app.models.instrument import Instrument
 from app.models.organization import Organization
 
 MUSIC = "music"
+DEFAULT_MAX_SCHEDULES = 2
 
 
 def _template(label, subjects, levels, duration, start, end, break_start=None, break_end=None, name="",
@@ -76,6 +77,11 @@ def resolve(stored: dict | None) -> dict:
         "license_mode": stored.get("license_mode") or stored.get("template_license_mode") or "recovery",
         "license_pays_teacher": bool(stored.get("license_pays_teacher")),
         "subject_durations": dict(stored.get("subject_durations") or {}),
+        # Qué se cobra y cuántos horarios admite cada inscripción
+        "charges_monthly_fee": stored.get("charges_monthly_fee", True),
+        "charges_enrollment_fee": stored.get("charges_enrollment_fee", True),
+        "offers_single_classes": stored.get("offers_single_classes", True),
+        "max_schedules": int(stored.get("max_schedules") or DEFAULT_MAX_SCHEDULES),
         "configured": "institution_type" in stored,
     }
 

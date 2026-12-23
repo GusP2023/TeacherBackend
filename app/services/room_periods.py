@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.models.class_model import Class, ClassStatus
 from app.models.enrollment import Enrollment
+from app.models.room import Room
 from app.models.room_period import RoomOutage, RoomPeriod
 from app.models.schedule import Schedule
 from app.models.teacher import Teacher
@@ -17,6 +18,14 @@ HORIZON_DAYS = 365  # hasta dónde se revisan choques cuando no hay fecha de fin
 
 def _value(item) -> str:
     return getattr(item, "value", item)
+
+
+NOT_FOR_SUBJECT = "Esta sala no está preparada para esa materia"
+
+
+def fits(room_subjects: set[int] | None, enrollment) -> bool:
+    subject = getattr(enrollment, "instrument_id", None)
+    return not room_subjects or subject is None or subject in room_subjects
 
 
 def covers(item, day: date) -> bool:
@@ -89,9 +98,10 @@ async def apply_to_classes(db: AsyncSession, schedule: Schedule, start: date) ->
 class Occupancy:
     """Foto de la organización para responder si una sala está libre."""
 
-    def __init__(self, schedules, classes, periods, outages):
+    def __init__(self, schedules, classes, periods, outages, subjects=None):
         self.schedules, self.classes = schedules, classes
         self.periods, self.outages = periods, outages
+        self.subjects: dict[int, set[int]] = subjects or {}  # sala -> materias (vacío = todas)
         self.reserved: list[tuple[int, date, int, int, str]] = []  # elegidas en la misma operación
 
     @classmethod
@@ -117,7 +127,11 @@ class Occupancy:
         outages = (await db.execute(
             select(RoomOutage).where(RoomOutage.organization_id == organization_id)
         )).scalars().all()
-        return cls(list(schedules), list(classes), list(periods), list(outages))
+        rooms = (await db.execute(
+            select(Room).options(selectinload(Room.instruments)).where(Room.organization_id == organization_id)
+        )).scalars().all()
+        subjects = {room.id: {i.id for i in room.instruments} for room in rooms}
+        return cls(list(schedules), list(classes), list(periods), list(outages), subjects)
 
     def room_for(self, schedule: Schedule, day: date) -> int | None:
         return effective_room(schedule, day, self.periods, self.outages)
@@ -126,6 +140,8 @@ class Occupancy:
         """Texto del primer choque, o None. `item` aporta hora, duración, profesor y formato."""
         start, end = _minutes(item)
         group = self._group_key(item)
+        if not fits(self.subjects.get(room_id), getattr(item, "enrollment", None)):
+            return NOT_FOR_SUBJECT
         for day in days:
             if any(o.room_id == room_id and covers(o, day) for o in self.outages):
                 return f"No disponible el {day:%d/%m/%Y}"

@@ -102,7 +102,8 @@ async def apply_template(
     # La regla de licencias elegida a mano y las duraciones por materia se conservan
     kept = {
         key: value for key, value in (org.profile or {}).items()
-        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "subject_durations", "logo")
+        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "subject_durations", "logo",
+                   "charges_monthly_fee", "charges_enrollment_fee", "offers_single_classes", "max_schedules")
     }
     org.profile = {
         **kept,

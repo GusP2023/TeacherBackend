@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.office import AcademicYearReport
-from app.services import year_report
+from app.services import holiday_sync, year_report
 from app.core.database import get_db
 from app.core.security import require_permission
 from app.models.academic import (
@@ -253,8 +253,11 @@ async def create_academic_year(
     )
     db.add(year)
     await _copy_template_holidays(db, org_id, data.start_date, data.end_date, data.include_departmental)
+    changes = await holiday_sync.sync(db, org_id)
     await _commit(db, "No se pudo crear la gestión: el nombre o un feriado ya existe.")
     await db.refresh(year)
+    await _notify_classes(changes)
+    year.classes_removed = changes["removed"]
     return year
 
 
@@ -539,6 +542,28 @@ async def apply_break(
 _HOLIDAY_CONFLICT = "Ya existe un feriado en esa fecha."
 
 
+async def _notify_classes(changes: dict) -> None:
+    for teacher_id, class_id in changes["teachers"].items():
+        await notify_data_change(teacher_id, "class", "update", class_id)
+
+
+def _with_counts(item: AcademicHoliday, changes: dict) -> AcademicHoliday:
+    # Atributos solo para la respuesta (no son columnas)
+    item.classes_removed, item.classes_restored = changes["removed"], changes["restored"]
+    return item
+
+
+@router.post("/academic-holidays/apply", summary="Quitar las clases futuras que caen en feriado")
+async def apply_holidays(
+    db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(require_permission(PERMISSION))
+):
+    """Para feriados cargados antes de que las clases se ajustaran solas."""
+    changes = await holiday_sync.sync(db, _org_id(current_teacher))
+    await db.commit()
+    await _notify_classes(changes)
+    return {"removed": changes["removed"]}
+
+
 @router.get("/academic-holidays", response_model=list[AcademicHolidayResponse], summary="Listar feriados")
 async def list_academic_holidays(
     year: int | None = Query(None, ge=2000, le=2100),
@@ -566,9 +591,11 @@ async def create_academic_holiday(
     await _ensure_holiday_free(db, org_id, data.date)
     item = AcademicHoliday(organization_id=org_id, **data.model_dump())
     db.add(item)
+    changes = await holiday_sync.sync(db, org_id)
     await _commit(db, _HOLIDAY_CONFLICT)
     await db.refresh(item)
-    return item
+    await _notify_classes(changes)
+    return _with_counts(item, changes)
 
 
 @router.post(
@@ -591,9 +618,11 @@ async def copy_national_holidays(
     if not created and not skipped:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"No hay feriados en la plantilla para {data.year}.")
 
+    changes = await holiday_sync.sync(db, org_id)
     await _commit(db, _HOLIDAY_CONFLICT)
     for item in created:
         await db.refresh(item)
+    await _notify_classes(changes)
     return {"created": created, "skipped_existing": skipped}
 
 
@@ -610,12 +639,15 @@ async def update_academic_holiday(
     item = await _get_owned(db, AcademicHoliday, holiday_id, org_id, "Feriado no encontrado en tu organización.")
     if data.date is not None and data.date != item.date:
         await _ensure_holiday_free(db, org_id, data.date, exclude_id=item.id)
+    previous = item.date
     for field, value in data.model_dump(exclude_unset=True).items():
         if value is not None:
             setattr(item, field, value)
+    changes = await holiday_sync.sync(db, org_id, {previous} if item.date != previous else None)
     await _commit(db, _HOLIDAY_CONFLICT)
     await db.refresh(item)
-    return item
+    await _notify_classes(changes)
+    return _with_counts(item, changes)
 
 
 @router.delete("/academic-holidays/{holiday_id}", summary="Eliminar feriado")
@@ -626,6 +658,9 @@ async def delete_academic_holiday(
 ):
     org_id = _org_id(current_teacher)
     item = await _get_owned(db, AcademicHoliday, holiday_id, org_id, "Feriado no encontrado en tu organización.")
+    day = item.date
     await db.delete(item)
+    changes = await holiday_sync.sync(db, org_id, {day})
     await db.commit()
-    return {"deleted": True, "holiday_id": holiday_id}
+    await _notify_classes(changes)
+    return {"deleted": True, "holiday_id": holiday_id, "classes_restored": changes["restored"]}

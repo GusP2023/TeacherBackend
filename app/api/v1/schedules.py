@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from datetime import date, time as time_module
 from typing import Optional
 
+from app.services import schedule_rules
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.core.access_scope import ensure_teacher_access
@@ -285,6 +286,8 @@ async def create_schedule(
         detail="No tienes permiso para crear horarios en esta inscripción",
     )
     schedule_data.teacher_id = enrollment_obj.teacher_id
+
+    await schedule_rules.ensure_can_add(db, enrollment_obj, schedule_data)
 
     # Crear el horario (con validación de conflictos)
     try:

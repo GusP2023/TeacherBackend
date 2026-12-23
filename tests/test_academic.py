@@ -73,6 +73,11 @@ class AcademicTests(unittest.IsolatedAsyncioTestCase):
         report = patch("app.services.year_report.build", AsyncMock(return_value={}))
         report.start()
         self.addCleanup(report.stop)
+        sync = patch(
+            "app.services.holiday_sync.sync", AsyncMock(return_value={"removed": 0, "restored": 0, "teachers": {}})
+        )
+        sync.start()
+        self.addCleanup(sync.stop)
         self.engine = create_engine("sqlite://")
         Base.metadata.create_all(
             self.engine,

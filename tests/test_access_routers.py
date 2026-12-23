@@ -239,6 +239,9 @@ class SchedulesTests(MatrixMixin, unittest.IsolatedAsyncioTestCase):
         await self.run_matrix(invoke)
 
     async def test_create_schedule_assigns_enrollment_owner(self) -> None:
+        rules = patch("app.services.schedule_rules.ensure_can_add", AsyncMock())
+        rules.start()
+        self.addCleanup(rules.stop)
         async def invoke(db: _FakeDB, me: Any, owner: int) -> Any:
             data = SimpleNamespace(enrollment_id=4, teacher_id=None)
             with patch.object(S.enrollment, "get", new=AsyncMock(return_value=SimpleNamespace(teacher_id=owner))), \

@@ -20,6 +20,10 @@ class InstitutionProfile(BaseModel):
     license_mode: str = "recovery"
     license_pays_teacher: bool = False
     subject_durations: dict[str, int] = {}
+    charges_monthly_fee: bool = True
+    charges_enrollment_fee: bool = True
+    offers_single_classes: bool = True
+    max_schedules: int = 2
     configured: bool = False
 
 
@@ -34,6 +38,10 @@ class InstitutionProfileUpdate(BaseModel):
     break_end: str | None = None
     license_mode: Literal["recovery", "record", "none"] | None = None
     license_pays_teacher: bool | None = None
+    charges_monthly_fee: bool | None = None
+    charges_enrollment_fee: bool | None = None
+    offers_single_classes: bool | None = None
+    max_schedules: int | None = Field(None, ge=1, le=7)
     # Materias con duración distinta a la de la escuela; reemplaza la lista completa
     subject_durations: dict[int, int] | None = None
 

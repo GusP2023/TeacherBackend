@@ -3310,12 +3310,53 @@ class AdminScheduleRoomItem(BaseModel):
     room_name: str | None = None
     student_name: str | None = None
     instrument_name: str | None = None
+    instrument_id: int | None = None
+    next_room_name: str | None = None
+    next_room_from: datetime_date | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class ScheduleRoomAssign(BaseModel):
     room_id: int | None
+    from_date: datetime_date | None = None  # vacío = desde hoy
+
+
+async def _room_items(db: AsyncSession, schedules: list[Schedule]) -> list[AdminScheduleRoomItem]:
+    """Horarios con su sala habitual y el próximo cambio programado, si hay."""
+    upcoming: dict[int, tuple] = {}
+    ids = [schedule.id for schedule in schedules]
+    if ids:
+        rows = await db.execute(
+            select(RoomPeriod.schedule_id, RoomPeriod.start_date, Room.name)
+            .outerjoin(Room, Room.id == RoomPeriod.room_id)
+            .where(
+                RoomPeriod.schedule_id.in_(ids), RoomPeriod.end_date.is_(None), RoomPeriod.outage_id.is_(None),
+                RoomPeriod.start_date > datetime_date.today(),
+            )
+        )
+        upcoming = {schedule_id: (start, name or "Sin sala") for schedule_id, start, name in rows.all()}
+
+    items = []
+    for schedule in schedules:
+        enrollment = schedule.enrollment
+        start, name = upcoming.get(schedule.id, (None, None))
+        items.append(AdminScheduleRoomItem(
+            id=schedule.id,
+            teacher_id=schedule.teacher_id,
+            teacher_name=schedule.teacher.name if schedule.teacher else "",
+            day=schedule.day.value if schedule.day else "",
+            time=schedule.time,
+            duration=schedule.duration,
+            room_id=schedule.room_id,
+            room_name=schedule.room.name if schedule.room else None,
+            student_name=enrollment.student.name if enrollment and enrollment.student else None,
+            instrument_name=enrollment.instrument.name if enrollment and enrollment.instrument else None,
+            instrument_id=enrollment.instrument_id if enrollment else None,
+            next_room_name=name,
+            next_room_from=start,
+        ))
+    return items
 
 
 @router.get(
@@ -3344,21 +3385,7 @@ async def list_org_schedules(
     result = await db.execute(query)
     schedules = result.scalars().all()
 
-    return [
-        AdminScheduleRoomItem(
-            id=schedule.id,
-            teacher_id=schedule.teacher_id,
-            teacher_name=schedule.teacher.name if schedule.teacher else "",
-            day=schedule.day.value if schedule.day else "",
-            time=schedule.time,
-            duration=schedule.duration,
-            room_id=schedule.room_id,
-            room_name=schedule.room.name if schedule.room else None,
-            student_name=(schedule.enrollment.student.name if schedule.enrollment and schedule.enrollment.student else None),
-            instrument_name=(schedule.enrollment.instrument.name if schedule.enrollment and schedule.enrollment.instrument else None),
-        )
-        for schedule in schedules
-    ]
+    return await _room_items(db, list(schedules))
 
 
 @router.patch(
@@ -3397,11 +3424,14 @@ async def update_schedule_room(
             detail="Horario no encontrado en tu organización.",
         )
 
+    today = datetime_date.today()
+    start = max(data.from_date or today, today)
     if data.room_id is not None:
         room_result = await db.execute(
             select(Room).where(
                 Room.id == data.room_id,
                 Room.organization_id == current_teacher.organization_id,
+                Room.active.is_(True),
             )
         )
         room = room_result.scalar_one_or_none()
@@ -3410,87 +3440,40 @@ async def update_schedule_room(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Sala no encontrada en tu organización.",
             )
-
-        existing_start = func.extract("hour", Schedule.time) * 60 + func.extract("minute", Schedule.time)
-        existing_end = existing_start + Schedule.duration
-        new_start = schedule.time.hour * 60 + schedule.time.minute
-        new_end = new_start + schedule.duration
-
-        conflict_query = (
-            select(Schedule)
-            .options(
-                selectinload(Schedule.teacher),
-                selectinload(Schedule.enrollment).selectinload(Enrollment.student),
-            )
-            .join(Teacher)
-            .where(
-                Schedule.id != schedule_id,
-                Schedule.active.is_(True),
-                Schedule.room_id == data.room_id,
-                Schedule.day == schedule.day,
-                Teacher.organization_id == current_teacher.organization_id,
-                existing_start < new_end,
-                existing_end > new_start,
-            )
+        occupancy = await room_periods.Occupancy.load(db, current_teacher.organization_id, start, None)
+        item = next((other for other in occupancy.schedules if other.id == schedule.id), schedule)
+        problem = occupancy.conflict(
+            room.id, item, room_periods.occurrences(item, start, None), ignore_schedules={schedule.id}
         )
-        conflict_result = await db.execute(conflict_query)
-        conflicting_schedule = conflict_result.scalar_one_or_none()
+        if problem:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{room.name}: {problem}.")
 
-        if conflicting_schedule:
-            def fmt_time(value: time_module) -> str:
-                return f"{value.hour:02d}:{value.minute:02d}"
-
-            conflict_start = fmt_time(conflicting_schedule.time)
-            conflict_end_total = conflicting_schedule.time.hour * 60 + conflicting_schedule.time.minute + conflicting_schedule.duration
-            conflict_end_hour = conflict_end_total // 60
-            conflict_end_minute = conflict_end_total % 60
-            conflict_end = f"{conflict_end_hour:02d}:{conflict_end_minute:02d}"
-            student_name = (
-                conflicting_schedule.enrollment.student.name
-                if conflicting_schedule.enrollment and conflicting_schedule.enrollment.student
-                else None
-            )
-            teacher_name = conflicting_schedule.teacher.name if conflicting_schedule.teacher else None
-            detail = (
-                f"La {room.name} ya está ocupada el {schedule.day.value} de {conflict_start} a {conflict_end}"
-            )
-            if student_name and teacher_name:
-                detail += f" ({student_name} con {teacher_name})."
-            else:
-                detail += "."
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
-
-    room_changed = schedule.room_id != data.room_id
-    schedule.room_id = data.room_id
-
-    if room_changed:
-        await db.execute(
-            update(Class)
-            .where(
-                Class.schedule_id == schedule.id,
-                Class.date >= datetime_date.today(),
-                Class.status == ClassStatus.SCHEDULED,
-            )
-            .values(room_id=data.room_id)
+    # Un cambio nuevo reemplaza los "desde tal fecha en adelante" anteriores
+    open_periods = (await db.execute(
+        select(RoomPeriod).where(
+            RoomPeriod.schedule_id == schedule.id, RoomPeriod.end_date.is_(None), RoomPeriod.outage_id.is_(None),
         )
-        await db.flush()
-        await room_periods.apply_to_classes(db, schedule, datetime_date.today())
+    )).scalars().all()
+    for period in open_periods:
+        if period.start_date >= start:
+            await db.delete(period)
+        else:
+            period.end_date = start - timedelta(days=1)
+
+    if start > today:
+        db.add(RoomPeriod(
+            organization_id=current_teacher.organization_id, schedule_id=schedule.id,
+            room_id=data.room_id, start_date=start,
+        ))
+    else:
+        schedule.room_id = data.room_id
+    await db.flush()
+    await room_periods.apply_to_classes(db, schedule, start)
 
     await db.commit()
-    await db.refresh(schedule)
+    await db.refresh(schedule, ["room"])
 
-    return AdminScheduleRoomItem(
-        id=schedule.id,
-        teacher_id=schedule.teacher_id,
-        teacher_name=schedule.teacher.name if schedule.teacher else "",
-        day=schedule.day.value if schedule.day else "",
-        time=schedule.time,
-        duration=schedule.duration,
-        room_id=schedule.room_id,
-        room_name=schedule.room.name if schedule.room else None,
-        student_name=(schedule.enrollment.student.name if schedule.enrollment and schedule.enrollment.student else None),
-        instrument_name=(schedule.enrollment.instrument.name if schedule.enrollment and schedule.enrollment.instrument else None),
-    )
+    return (await _room_items(db, [schedule]))[0]
 
 
 class TeacherPermissionsUpdate(BaseModel):

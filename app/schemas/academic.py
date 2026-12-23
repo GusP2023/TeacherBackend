@@ -66,6 +66,7 @@ class AcademicYearResponse(BaseModel):
     settings: AcademicSettings
     created_at: dt.datetime
     updated_at: dt.datetime
+    classes_removed: int = 0  # por los feriados cargados al crearla
 
 
 class AcademicBreakCreate(_Named):
@@ -125,6 +126,8 @@ class AcademicHolidayResponse(BaseModel):
     scope: HolidayScope
     created_at: dt.datetime
     updated_at: dt.datetime
+    classes_removed: int = 0
+    classes_restored: int = 0
 
 
 class BreakApplyItem(BaseModel):
