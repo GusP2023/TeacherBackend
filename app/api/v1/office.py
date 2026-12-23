@@ -14,6 +14,7 @@ from app.models.office import AcademicYearReport
 from app.models.organization import Organization
 from app.models.teacher import Teacher
 from app.services import email, receipts, retention, year_report
+from app.services.academic_calendar import OrgCalendar, load_calendar
 
 router = APIRouter()
 closer = require_permission("org.close_academic_year")
@@ -47,6 +48,30 @@ def _pdf(content: bytes, filename: str) -> Response:
 async def _render_report(db: AsyncSession, report: AcademicYearReport) -> bytes:
     org = await db.get(Organization, report.organization_id)
     return year_report.render(report.data, (org.profile or {}).get("logo") if org else None)
+
+
+@router.get("/calendar-days", summary="Feriados y recesos de un rango, para la agenda")
+async def calendar_days(
+    from_date: date, to_date: date,
+    db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher),
+):
+    if not 0 <= (to_date - from_date).days <= 62:
+        raise HTTPException(status_code=422, detail="El rango debe ser de hasta dos meses.")
+    return calendar_marks(await load_calendar(db, _org(current_teacher)), from_date, to_date)
+
+
+def calendar_marks(calendar: OrgCalendar, from_date: date, to_date: date) -> list[dict]:
+    """La misma regla que usa el generador de clases."""
+    marks = []
+    day = from_date
+    while day <= to_date:
+        academic_break = calendar.break_for(day)
+        if calendar.is_holiday(day):
+            marks.append({"date": day, "kind": "holiday", "name": calendar.holidays.get(day) or "Feriado"})
+        elif academic_break:
+            marks.append({"date": day, "kind": "break", "name": academic_break.name})
+        day += timedelta(days=1)
+    return marks
 
 
 @router.get("/closed-years", summary="Gestiones cerradas (para avisar al cobrar)")

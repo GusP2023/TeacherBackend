@@ -4,6 +4,7 @@ from datetime import date, time, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from app.api.v1.office import calendar_marks
 from app.services import holiday_sync, room_periods
 from app.services.academic_calendar import OrgCalendar
 
@@ -43,6 +44,17 @@ class HolidaySyncTests(unittest.IsolatedAsyncioTestCase):
 
     def test_horizon_is_the_end_of_the_second_month_ahead(self):
         self.assertEqual(holiday_sync.horizon(date(2026, 12, 22)), date(2027, 2, 28))
+
+
+class CalendarMarksTests(unittest.TestCase):
+    def test_holiday_wins_over_break(self):
+        item = SimpleNamespace(name="Invierno", start_date=date(2027, 7, 5), end_date=date(2027, 7, 6))
+        calendar = OrgCalendar(
+            years=[(date(2027, 1, 1), date(2027, 12, 31))],
+            holidays={date(2027, 7, 6): "Asueto"}, breaks=[item],
+        )
+        marks = calendar_marks(calendar, date(2027, 7, 4), date(2027, 7, 6))
+        self.assertEqual([(m["kind"], m["name"]) for m in marks], [("break", "Invierno"), ("holiday", "Asueto")])
 
 
 class RoomSubjectTests(unittest.TestCase):
