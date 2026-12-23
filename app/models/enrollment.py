@@ -225,6 +225,8 @@ class Enrollment(Base, TimestampMixin):
     # SISTEMA DE CRÉDITOS
     # ========================================
     
+    withdrawn_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
     credits: Mapped[int] = mapped_column(
         Integer,
         default=0,

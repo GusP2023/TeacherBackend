@@ -1,5 +1,6 @@
 """Schemas del perfil de la institución y sus materias."""
 import re
+from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -16,6 +17,9 @@ class InstitutionProfile(BaseModel):
     break_start: str | None = None
     break_end: str | None = None
     hidden_subject_ids: list[int] = []
+    license_mode: str = "recovery"
+    license_pays_teacher: bool = False
+    subject_durations: dict[str, int] = {}
     configured: bool = False
 
 
@@ -28,6 +32,17 @@ class InstitutionProfileUpdate(BaseModel):
     # Enviar ambas en null para atender sin pausa
     break_start: str | None = None
     break_end: str | None = None
+    license_mode: Literal["recovery", "record", "none"] | None = None
+    license_pays_teacher: bool | None = None
+    # Materias con duración distinta a la de la escuela; reemplaza la lista completa
+    subject_durations: dict[int, int] | None = None
+
+    @field_validator("subject_durations")
+    @classmethod
+    def _durations(cls, value: dict[int, int] | None) -> dict[int, int] | None:
+        if value and any(not 15 <= minutes <= 240 for minutes in value.values()):
+            raise ValueError("La duración debe estar entre 15 y 240 minutos.")
+        return value
 
     @field_validator("day_start", "day_end", "break_start", "break_end")
     @classmethod

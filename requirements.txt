@@ -41,3 +41,6 @@ apscheduler==3.10.4
 # RATE LIMITING
 # ========================================
 slowapi==0.1.9
+
+# PDF (recibos y reportes)
+fpdf2==2.8.4

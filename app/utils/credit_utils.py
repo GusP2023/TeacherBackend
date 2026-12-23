@@ -50,7 +50,7 @@ def calculate_credit_summary(
     manual_adjustments = []
 
     for tx in transactions:
-        if tx.source_type == CreditTransactionSource.LICENSE:
+        if tx.source_type == CreditTransactionSource.LICENSE and tx.amount > 0:
             if tx.reference_id not in reversed_att_ids:
                 if tx.created_at.year == year and tx.created_at.month == month:
                     active_licenses.append(tx)

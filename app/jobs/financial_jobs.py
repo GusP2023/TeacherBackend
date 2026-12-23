@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, insert
 from sqlalchemy import text
 
+from app.services import institution, license_service
 from app.services import subscriptions
 from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.fee_discount import FeeDiscount, DiscountType
@@ -356,11 +357,23 @@ async def generate_personnel_payments(db: AsyncSession, target_date: date | None
                 )
                 
                 class_rows = classes_result.all()
+                payable = set((await db.execute(
+                    select(Class.id)
+                    .join(Attendance, Attendance.class_id == Class.id)
+                    .where(
+                        Class.teacher_id == teacher.id,
+                        Class.date >= first_day_prev,
+                        Class.date <= last_day_prev,
+                        license_service.payable_clause(
+                            (await institution.get_profile(db, teacher.organization_id))["license_pays_teacher"]
+                        ),
+                    )
+                )).scalars().all())
                 
                 for class_row, attendance_status in class_rows:
                     # Solo contar si attendance es present o absent
                     # Si no hay attendance, no contar (no se puede liquidar sin asistencia)
-                    if attendance_status in [AttendanceStatus.PRESENT, AttendanceStatus.ABSENT]:
+                    if class_row.id in payable:
                         if class_row.format.value == "individual":
                             classes_individual_count += 1
                         elif class_row.format.value == "group":

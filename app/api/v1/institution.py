@@ -1,10 +1,12 @@
 """Perfil de la institución, plantillas por tipo y materias propias."""
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
+from app.models.enrollment import Enrollment
 from app.models.instrument import Instrument
 from app.models.organization import Organization
 from app.models.teacher import Teacher
@@ -45,6 +47,18 @@ async def get_profile(
     return await institution.get_profile(db, current_teacher.organization_id)
 
 
+@router.get("/pending-credits", summary="Créditos sin usar de la escuela")
+async def pending_credits(db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(manage)):
+    """Para avisar al cambiar la regla de licencias. Esos créditos se conservan."""
+    org = await _org(db, current_teacher)
+    credits, students = (await db.execute(
+        select(func.coalesce(func.sum(Enrollment.credits), 0), func.count(func.distinct(Enrollment.student_id)))
+        .join(Teacher, Teacher.id == Enrollment.teacher_id)
+        .where(Teacher.organization_id == org.id, Enrollment.credits > 0)
+    )).one()
+    return {"credits": credits, "students": students}
+
+
 @router.put("/profile", response_model=InstitutionProfile, summary="Editar el perfil")
 async def update_profile(
     data: InstitutionProfileUpdate,
@@ -53,7 +67,10 @@ async def update_profile(
 ):
     org = await _org(db, current_teacher)
     changes = data.model_dump(exclude_unset=True)
-    for key in ("subject_label", "levels", "class_duration", "day_start", "day_end"):
+    if changes.get("subject_durations") is not None:
+        changes["subject_durations"] = {str(k): v for k, v in changes["subject_durations"].items()}
+    for key in ("subject_label", "levels", "class_duration", "day_start", "day_end",
+                "license_mode", "license_pays_teacher", "subject_durations"):
         if key in changes and changes[key] is None:
             del changes[key]
     merged = {**institution.resolve(org.profile), **changes}
@@ -82,12 +99,40 @@ async def apply_template(
     for name in template["subjects"]:
         if name.lower() not in existing:
             db.add(Instrument(name=name, organization_id=org.id, active=True))
+    # La regla de licencias elegida a mano y las duraciones por materia se conservan
+    kept = {
+        key: value for key, value in (org.profile or {}).items()
+        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "subject_durations", "logo")
+    }
     org.profile = {
+        **kept,
         "institution_type": data.institution_type,
-        "hidden_subject_ids": list((org.profile or {}).get("hidden_subject_ids") or []),
+        "template_license_mode": template["license_mode"],
     }
     await db.commit()
     return institution.resolve(org.profile)
+
+
+class Logo(BaseModel):
+    # data URL JPEG o PNG (el panel la achica antes de enviar); null lo quita
+    data_url: str | None = Field(None, max_length=400_000, pattern=r"^data:image/(png|jpeg);base64,[A-Za-z0-9+/=]+$")
+
+
+@router.get("/logo", summary="Logo de la escuela")
+async def get_logo(db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)):
+    org = await _org(db, current_teacher)
+    return {"data_url": (org.profile or {}).get("logo")}
+
+
+@router.put("/logo", summary="Cambiar el logo")
+async def set_logo(data: Logo, db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(manage)):
+    org = await _org(db, current_teacher)
+    profile = {key: value for key, value in (org.profile or {}).items() if key != "logo"}
+    if data.data_url:
+        profile["logo"] = data.data_url
+    org.profile = profile
+    await db.commit()
+    return {"data_url": data.data_url}
 
 
 @router.post("/subjects", response_model=InstrumentResponse, status_code=201, summary="Agregar una materia")

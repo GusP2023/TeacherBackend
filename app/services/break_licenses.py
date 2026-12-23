@@ -15,7 +15,7 @@ from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.job_run_log import JobRunLog
 from app.models.student import Student
 from app.models.teacher import Teacher
-from app.services import license_service, subscriptions
+from app.services import institution, license_service, subscriptions
 from app.services.academic_calendar import OrgCalendar, load_calendar
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 def classify(
     class_obj: Class, attendance: Attendance | None, enrollment: Enrollment | None,
-    item: AcademicBreak, calendar: OrgCalendar, today: date,
+    item: AcademicBreak, calendar: OrgCalendar, today: date, gives_credit: bool = True,
 ) -> tuple[str, str]:
     """(acción, motivo) que corresponde a una clase dentro del receso."""
     if attendance is not None:
@@ -41,7 +41,7 @@ def classify(
             return "skip", "Es feriado: no genera crédito"
         if not calendar.license_open(item, today):
             return "skip", f"Las licencias se crean desde el {calendar.license_opens_on(item):%d/%m/%Y}"
-        return "license", "Licencia y +1 crédito"
+        return "license", "Licencia y +1 crédito" if gives_credit else "Licencia sin crédito"
     if class_obj.date < today:
         return "skip", "Clase pasada"
     return "delete", "Se elimina (receso sin clases)"
@@ -64,8 +64,9 @@ async def break_rows(db: AsyncSession, org_id: int, item: AcademicBreak) -> list
         .order_by(Class.date, Class.time, Class.id)
     )
     today = date.today()
+    gives_credit = (await institution.get_profile(db, org_id))["license_mode"] == "recovery"
     return [
-        (cls, att, enr, name, *classify(cls, att, enr, item, calendar, today))
+        (cls, att, enr, name, *classify(cls, att, enr, item, calendar, today, gives_credit))
         for cls, att, enr, name in result.all()
     ]
 

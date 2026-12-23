@@ -16,7 +16,7 @@ Relaciones:
 
 from datetime import date
 from decimal import Decimal
-from sqlalchemy import String, Boolean, Numeric, Integer, ForeignKey, Date, Text, Table, Column, CheckConstraint
+from sqlalchemy import String, Boolean, Numeric, Integer, ForeignKey, Date, Text, Table, Column, CheckConstraint, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import List, TYPE_CHECKING
@@ -161,6 +161,11 @@ class Teacher(Base, TimestampMixin):
     # Dueño del SaaS: se marca solo por script/SQL, nunca por la API
     is_superadmin: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default="false"
+    )
+
+    # False solo en cuentas creadas por registro propio que aún no abrieron el enlace
+    email_verified: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
     )
 
     must_change_password: Mapped[bool] = mapped_column(

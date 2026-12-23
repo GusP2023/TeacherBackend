@@ -129,6 +129,11 @@ class Settings(BaseSettings):
     # ========================================
     # CONFIGURACIÓN DE MODELOS
     # ========================================
+    # Correo (Resend). Sin estas tres variables no se envía nada y todo lo demás funciona.
+    RESEND_API_KEY: str = ""
+    EMAIL_FROM: str = ""      # ej: ProfesorSYS <avisos@tudominio.com>
+    PANEL_URL: str = ""       # dirección pública del panel, para los enlaces de los correos
+
     class Config:
         """Configuración de Pydantic"""
         env_file = str(ENV_FILE)

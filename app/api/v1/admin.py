@@ -2318,7 +2318,9 @@ async def get_dashboard(
             Class.date >= month_start,
             Class.date <= today,
             Class.status == ClassStatus.COMPLETED,
-            Attendance.status.in_([AttendanceStatus.PRESENT, AttendanceStatus.ABSENT]),
+            license_service.payable_clause(
+                (await institution.get_profile(db, org_id))["license_pays_teacher"]
+            ),
         )
     )
 
@@ -2531,6 +2533,7 @@ _PERMISSION_LABELS: dict[str, tuple[str, str]] = {
     "org.manage_room_assignments": ("Asignar salas a horarios", "Puede asignar y reasignar salas físicas a los horarios de clases"),
     "org.manage_organization":    ("Gestionar organización",   "Puede ver y modificar la configuración general de la institución"),
     "org.access_all_teachers":    ("Acceso a datos de todos los profesores", "Permite acceder (según los demás permisos) a alumnos, inscripciones, horarios, clases y asistencias de otros profesores de la organización. Sin este permiso, solo se accede a lo propio."),
+    "org.close_academic_year":    ("Cerrar la gestión", "Puede cerrar la gestión y enviar su reporte de cierre"),
     "org.manage_academic_years":  ("Gestionar año académico",  "Puede crear, abrir y cerrar gestiones y configurar recesos y feriados de la institución"),
 }
 
@@ -4301,6 +4304,13 @@ async def admin_update_class_attendance(
         )
         enrollment = enr_result.scalar_one_or_none()
 
+    already = class_obj.attendance is not None and class_obj.attendance.status in _LICENSE
+    if enrollment and data.status in _LICENSE and not already:
+        try:
+            await license_service.ensure_license_allowed(db, enrollment)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     if class_obj.attendance:
         # Actualizar asistencia existente con ajuste de crédito delta
         prev_is_license = class_obj.attendance.status in _LICENSE
@@ -4315,9 +4325,9 @@ async def admin_update_class_attendance(
                         CreditTransaction.enrollment_id == class_obj.enrollment_id,
                         CreditTransaction.source_type == CreditTransactionSource.LICENSE,
                         CreditTransaction.reference_id == class_obj.attendance.id
-                    )
+                    ).order_by(CreditTransaction.id.desc()).limit(1)
                 )
-                license_tx = license_tx_result.scalar_one_or_none()
+                license_tx = license_tx_result.scalars().first()
 
                 # Liberar el consumed_credit_tx_id si existe (algun RECOVERY_CLASS consumió esta licencia)
                 if license_tx:
@@ -4332,19 +4342,9 @@ async def admin_update_class_attendance(
                     if recovery_tx:
                         recovery_tx.consumed_credit_tx_id = None
 
-                await credit_service.apply(
-                    db=db, enrollment=enrollment, amount=-1,
-                    source_type=CreditTransactionSource.LICENSE_REVERSAL,
-                    reference_id=class_obj.attendance.id,
-                    reference_type=CreditTransactionReferenceType.ATTENDANCE,
-                )
+                await license_service.revert_license_credit(db, class_obj.attendance.id, enrollment)
             elif not prev_is_license and new_is_license:
-                await credit_service.apply(
-                    db=db, enrollment=enrollment, amount=1,
-                    source_type=CreditTransactionSource.LICENSE,
-                    reference_id=class_obj.attendance.id,
-                    reference_type=CreditTransactionReferenceType.ATTENDANCE,
-                )
+                await license_service.add_license_credit(db, class_obj.attendance.id, enrollment)
 
         class_obj.attendance.status = data.status
         class_obj.attendance.notes = data.notes
@@ -4359,12 +4359,7 @@ async def admin_update_class_attendance(
         await db.flush()
 
         if enrollment and data.status in _LICENSE:
-            await credit_service.apply(
-                db=db, enrollment=enrollment, amount=1,
-                source_type=CreditTransactionSource.LICENSE,
-                reference_id=new_attendance.id,
-                reference_type=CreditTransactionReferenceType.ATTENDANCE,
-            )
+            await license_service.add_license_credit(db, new_attendance.id, enrollment)
 
     class_obj.status = ClassStatus.COMPLETED
 
@@ -4425,9 +4420,9 @@ async def admin_delete_class_attendance(
                     CreditTransaction.enrollment_id == class_obj.enrollment_id,
                     CreditTransaction.source_type == CreditTransactionSource.LICENSE,
                     CreditTransaction.reference_id == class_obj.attendance.id
-                )
+                ).order_by(CreditTransaction.id.desc()).limit(1)
             )
-            license_tx = license_tx_result.scalar_one_or_none()
+            license_tx = license_tx_result.scalars().first()
 
             # Liberar el consumed_credit_tx_id si existe (algun RECOVERY_CLASS consumió esta licencia)
             if license_tx:
@@ -4442,12 +4437,7 @@ async def admin_delete_class_attendance(
                 if recovery_tx:
                     recovery_tx.consumed_credit_tx_id = None
 
-            await credit_service.apply(
-                db=db, enrollment=enrollment, amount=-1,
-                source_type=CreditTransactionSource.LICENSE_REVERSAL,
-                reference_id=class_obj.attendance.id,
-                reference_type=CreditTransactionReferenceType.ATTENDANCE,
-            )
+            await license_service.revert_license_credit(db, class_obj.attendance.id, enrollment)
 
     teacher_id = class_obj.teacher_id
     attendance_id = class_obj.attendance.id
@@ -7021,6 +7011,7 @@ class AdminEnrollmentSuspend(BaseModel):
 
 class AdminEnrollmentWithdraw(BaseModel):
     withdrawn_date: datetime_date
+    reason: str | None = Field(None, max_length=255)
 
 
 def _build_admin_enrollment_response(enrollment, student, instrument, teacher) -> dict:
@@ -7332,6 +7323,7 @@ async def withdraw_admin_enrollment(
 
     enrollment.status = EnrollmentStatus.WITHDRAWN
     enrollment.withdrawn_date = data.withdrawn_date
+    enrollment.withdrawn_reason = (data.reason or "").strip() or None
     await license_service.revert_break_licenses(db, enrollment.id, data.withdrawn_date or date.today())
 
     await db.commit()

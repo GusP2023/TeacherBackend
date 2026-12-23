@@ -1,10 +1,12 @@
 """
 Students endpoints - CRUD completo para alumnos
 """
+from datetime import date
+
 # pyrefly: ignore [missing-import]
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 # pyrefly: ignore [missing-import]
-from sqlalchemy import select
+from sqlalchemy import func, select
 # pyrefly: ignore [missing-import]
 from sqlalchemy.ext.asyncio import AsyncSession
 # pyrefly: ignore [missing-import]
@@ -14,6 +16,7 @@ from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.crud import student
+from app.models.attendance import Attendance, AttendanceStatus
 from app.models.class_model import Class, ClassStatus, ClassType
 from app.models.enrollment import Enrollment
 from app.models.student import Student
@@ -182,6 +185,41 @@ async def get_student(
     )
 
     return student_obj
+
+
+@router.get("/{student_id}/licenses", summary="Licencias pedidas en un mes")
+async def get_student_month_licenses(
+    student_id: int,
+    month: str = Query(..., pattern=r"^\d{4}-(0[1-9]|1[0-2])$"),
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(get_current_teacher)
+):
+    """No cuenta las licencias de recesos: esas no las pidió el alumno."""
+    student_obj = (await db.execute(select(Student).where(Student.id == student_id))).scalar_one_or_none()
+    if not student_obj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Alumno {student_id} no encontrado")
+    own_enrollments_only = await _ensure_student_read_access(
+        db, current_teacher, student_obj, "No tienes permiso para ver este alumno"
+    )
+    year, number = (int(part) for part in month.split("-"))
+    first = date(year, number, 1)
+    following = date(year + (number == 12), number % 12 + 1, 1)
+    query = (
+        select(func.count())
+        .select_from(Attendance)
+        .join(Class, Class.id == Attendance.class_id)
+        .join(Enrollment, Enrollment.id == Class.enrollment_id)
+        .where(
+            Enrollment.student_id == student_id,
+            Attendance.status == AttendanceStatus.LICENSE,
+            Attendance.academic_break_id.is_(None),
+            Class.date >= first,
+            Class.date < following,
+        )
+    )
+    if own_enrollments_only:
+        query = query.where(Enrollment.teacher_id == current_teacher.id)
+    return {"month": month, "count": (await db.execute(query)).scalar_one()}
 
 
 @router.get("/{student_id}/history", response_model=list[StudentHistoryItem])

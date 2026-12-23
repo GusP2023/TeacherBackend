@@ -115,6 +115,8 @@ class AttendanceResponse(AttendanceBase):
     """
     id: int
     sync_id: str | None = None
+    # Si la puso un receso (el móvil no la cuenta como licencia pedida ni la paga)
+    academic_break_id: int | None = None
     created_at: datetime
     updated_at: datetime
     

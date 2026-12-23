@@ -162,6 +162,9 @@ class MonthlyCollectedCalculationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class _DashboardDB:
+    async def get(self, *_args):
+        return None  # organización sin perfil guardado
+
     """Todas las consultas del dashboard devuelven 0 / listas vacías."""
 
     async def execute(self, _stmt: Any) -> _ScalarResult:

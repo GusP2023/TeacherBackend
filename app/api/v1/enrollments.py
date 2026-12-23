@@ -874,6 +874,7 @@ async def reactivate_enrollment(
 @router.post("/{enrollment_id}/withdraw", response_model=EnrollmentSuspendResponse)
 async def withdraw_enrollment(
     enrollment_id: int,
+    reason: str | None = Query(None, max_length=255),
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(require_permission("students.suspend"))
 ):
@@ -903,7 +904,7 @@ async def withdraw_enrollment(
     )
     
     # Ejecutar retiro
-    result = await enrollment.withdraw(db, enrollment_id)
+    result = await enrollment.withdraw(db, enrollment_id, reason)
     
     if "error" in result and result["enrollment"] is None:
         raise HTTPException(
@@ -974,18 +975,19 @@ async def add_partial_recovery(
             detail="El campo 'time' debe tener el formato HH:MM válido"
         )
 
-    if not isinstance(minutes, int) or minutes < 1 or minutes > 44:
+    duration = await institution.enrollment_duration(db, enrollment_obj)
+    if not isinstance(minutes, int) or minutes < 1 or minutes >= duration:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El campo 'minutes' debe ser un entero entre 1 y 44"
+            detail=f"El campo 'minutes' debe ser un entero entre 1 y {duration - 1}"
         )
 
     current_sessions = enrollment_obj.partial_sessions or []
     total_minutes = sum((s.get("minutes") or 0) for s in current_sessions) + minutes
-    if total_minutes > 45:
+    if total_minutes > duration:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="El total acumulado supera los 45 minutos"
+            detail=f"El total acumulado supera los {duration} minutos"
         )
 
     for existing in current_sessions:
@@ -1336,8 +1338,12 @@ async def get_license_recovery_status(
     # Filtrar las transacciones de licencia que fueron anuladas
     license_transactions = [
         tx for tx in raw_license_transactions 
-        if tx.reference_id not in reversed_license_ids
+        if tx.reference_id not in reversed_license_ids and tx.amount > 0
     ]
+    # Licencias anotadas sin crédito: no esperan recuperación
+    creditless_ids = {
+        tx.reference_id for tx in raw_license_transactions if tx.amount == 0
+    } - {tx.reference_id for tx in license_transactions}
 
 
     # 3. Obtener todas las transacciones de recuperaciones (source_type='recovery_class')
@@ -1437,6 +1443,16 @@ async def get_license_recovery_status(
                     status="recovered" if is_recovered else "pending",
                     recovery_class_id=recovery_class_id,
                     recovery_time=recovery_time
+                )
+            )
+        elif attendance.id in creditless_ids:
+            license_status_list.append(
+                LicenseRecoveryStatus(
+                    attendance_id=attendance.id,
+                    class_date=class_obj.date,
+                    status="no_recovery",
+                    recovery_class_id=None,
+                    recovery_time=None
                 )
             )
         else:

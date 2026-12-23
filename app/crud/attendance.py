@@ -79,6 +79,13 @@ async def create(db: AsyncSession, attendance_data: AttendanceCreate) -> Attenda
     if not class_obj:
         raise ValueError(f"Clase {attendance_data.class_id} no encontrada")
     
+    if attendance_data.status == AttendanceStatus.LICENSE:
+        enrollment = (await db.execute(
+            select(Enrollment).where(Enrollment.id == class_obj.enrollment_id)
+        )).scalar_one_or_none()
+        if enrollment:
+            await license_service.ensure_license_allowed(db, enrollment)
+
     # Crear la asistencia
     attendance = Attendance(**attendance_data.model_dump())
     db.add(attendance)
@@ -173,14 +180,7 @@ async def delete(db: AsyncSession, attendance_id: int) -> bool:
                         raise ValueError("No se puede eliminar asistencia 'license' porque el alumno ya usó los créditos")
 
                 try:
-                    await credit_service.apply(
-                        db=db,
-                        enrollment=enrollment,
-                        amount=-1,
-                        source_type=CreditTransactionSource.LICENSE_REVERSAL,
-                        reference_id=attendance.id,
-                        reference_type=CreditTransactionReferenceType.ATTENDANCE,
-                    )
+                    await license_service.revert_license_credit(db, attendance.id, enrollment)
                 except ValueError:
                     raise ValueError("No se puede eliminar asistencia 'license' porque el alumno ya usó los créditos")
 
@@ -246,16 +246,8 @@ async def update(
                 if enrollment:
                     # Caso 1: Cambia A license (otorgar crédito)
                     if old_status != AttendanceStatus.LICENSE and new_status == AttendanceStatus.LICENSE:
-                        license_tx = await credit_service.apply(
-                            db=db,
-                            enrollment=enrollment,
-                            amount=1,
-                            source_type=CreditTransactionSource.LICENSE,
-                            reference_id=attendance.id,
-                            reference_type=CreditTransactionReferenceType.ATTENDANCE,
-                        )
-                        if license_tx is None:
-                            raise ValueError("La licencia ya estaba activa para esta asistencia")
+                        await license_service.ensure_license_allowed(db, enrollment)
+                        await license_service.add_license_credit(db, attendance.id, enrollment)
 
                     # Caso 2: Cambia DESDE license (quitar crédito)
                     elif old_status == AttendanceStatus.LICENSE and new_status != AttendanceStatus.LICENSE:
@@ -286,14 +278,7 @@ async def update(
                                 raise ValueError("No se puede eliminar asistencia 'license' porque el alumno ya usó los créditos")
 
                         try:
-                            reversal_tx = await credit_service.apply(
-                                db=db,
-                                enrollment=enrollment,
-                                amount=-1,
-                                source_type=CreditTransactionSource.LICENSE_REVERSAL,
-                                reference_id=attendance.id,
-                                reference_type=CreditTransactionReferenceType.ATTENDANCE,
-                            )
+                            reversal_tx = await license_service.revert_license_credit(db, attendance.id, enrollment)
                             if reversal_tx is None:
                                 raise ValueError("La reversión de licencia ya estaba aplicada")
                         except ValueError as exc:

@@ -67,6 +67,7 @@ from app.api.v1 import (
     academic_router,
     institution_router,
     room_periods_router,
+    office_router,
 )
 
 # ========================================
@@ -313,6 +314,7 @@ app.include_router(admin_router,       prefix=f"{settings.API_V1_PREFIX}/admin",
 app.include_router(institution_router, prefix=f"{settings.API_V1_PREFIX}/institution",  tags=["Institution"])
 app.include_router(room_periods_router, prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Rooms"])
 app.include_router(academic_router,    prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Academic"])
+app.include_router(office_router,      prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Office"])
 app.include_router(superadmin_router,  prefix=f"{settings.API_V1_PREFIX}/superadmin",   tags=["Superadmin"])
 app.include_router(teachers_router,    prefix=f"{settings.API_V1_PREFIX}/teachers",     tags=["Teachers"])
 app.include_router(students_router,    prefix=f"{settings.API_V1_PREFIX}/students",     tags=["Students"])

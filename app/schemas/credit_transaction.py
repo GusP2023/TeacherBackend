@@ -52,13 +52,13 @@ class LicenseRecoveryStatus(BaseModel):
 
     - attendance_id: ID de la asistencia tipo 'license'
     - class_date: Fecha de la clase donde se marcó la licencia
-    - status: 'recovered' o 'pending'
+    - status: 'recovered', 'pending' o 'no_recovery' (la escuela no la recupera)
     - recovery_class_id: ID de la clase de recuperación que la consumió (si está recuperada)
     - recovery_time: Hora de la clase de recuperación (formato "HH:MM", si está recuperada)
     """
     attendance_id: int
     class_date: date
-    status: Literal["recovered", "pending"]
+    status: Literal["recovered", "pending", "no_recovery"]
     recovery_class_id: Optional[int] = None
     recovery_time: Optional[str] = None
 

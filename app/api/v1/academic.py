@@ -13,6 +13,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.office import AcademicYearReport
+from app.services import year_report
 from app.core.database import get_db
 from app.core.security import require_permission
 from app.models.academic import (
@@ -343,13 +345,18 @@ async def open_academic_year(
 async def close_academic_year(
     year_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission(PERMISSION)),
+    current_teacher: Teacher = Depends(require_permission("org.close_academic_year")),
 ):
-    """Cierre simple: solo cambia el estado (sin asistente de cierre todavía)."""
+    """Cierra y guarda la foto de la gestión para su reporte."""
     year = await _get_year(db, year_id, _org_id(current_teacher))
     if year.status != AcademicYearStatus.OPEN:
         raise _conflict("Solo se puede cerrar una gestión abierta.")
+    data = await year_report.build(db, year.organization_id, year)
     year.status = AcademicYearStatus.CLOSED
+    db.add(AcademicYearReport(
+        organization_id=year.organization_id, academic_year_id=year.id,
+        data=data, created_by=current_teacher.id,
+    ))
     await db.commit()
     await db.refresh(year)
     return year

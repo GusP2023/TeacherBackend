@@ -4,6 +4,7 @@ Tests de la gestión académica sin Neon: las consultas reales corren sobre SQLi
 
 import sys
 import unittest
+from unittest.mock import AsyncMock, patch
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,9 @@ from app.scripts import manage_holidays as H  # noqa: E402
 @compiles(JSONB, "sqlite")
 def _jsonb_sqlite(element: Any, compiler: Any, **kw: Any) -> str:
     return "JSON"
+
+
+from app.models.office import AcademicYearReport
 
 
 class _AsyncSession:
@@ -65,10 +69,14 @@ OTHER = SimpleNamespace(id=2, organization_id=77, role="org_admin", custom_permi
 
 class AcademicTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
+        # La foto del cierre se prueba aparte (necesita todas las tablas)
+        report = patch("app.services.year_report.build", AsyncMock(return_value={}))
+        report.start()
+        self.addCleanup(report.stop)
         self.engine = create_engine("sqlite://")
         Base.metadata.create_all(
             self.engine,
-            tables=[AcademicYear.__table__, AcademicBreak.__table__, AcademicHoliday.__table__,
+            tables=[AcademicYearReport.__table__, AcademicYear.__table__, AcademicBreak.__table__, AcademicHoliday.__table__,
                     HolidayTemplate.__table__],
         )
         self.session = Session(self.engine, expire_on_commit=False)

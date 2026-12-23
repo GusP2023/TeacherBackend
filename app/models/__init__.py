@@ -155,7 +155,12 @@ from .academic import (
 # ========================================
 # EXPORTS
 # ========================================
+from .office import AcademicYearReport, AuthToken, Receipt
+
 __all__ = [
+    "AcademicYearReport",
+    "AuthToken",
+    "Receipt",
     "Subscription",
     "SubscriptionPayment",
     # Base

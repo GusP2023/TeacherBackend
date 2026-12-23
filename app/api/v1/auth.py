@@ -2,9 +2,13 @@
 Authentication endpoints - Login & Register
 """
 
+from datetime import date
 from decimal import Decimal
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from html import escape
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,7 +16,7 @@ from app.core.compensation import DEFAULT_TARIFF_GROUP, DEFAULT_TARIFF_INDIVIDUA
 from app.core.database import get_db
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
-from app.core.security import create_access_token, security, should_refresh_token, refresh_access_token, decode_token
+from app.core.security import create_access_token, get_password_hash, security, should_refresh_token, refresh_access_token, decode_token
 from app.crud import teacher
 from app.crud import organization as org_crud
 from app.crud import invitation as invitation_crud
@@ -23,9 +27,116 @@ from app.schemas.invitation import AcceptInviteRequest, InviteInfoRequest, Invit
 from app.models.teacher import Teacher
 
 from app.models.subscription import Subscription
-from app.services import subscriptions
+from app.services import auth_tokens, email, subscriptions
 
 router = APIRouter()
+
+_LINK_SENT = {"detail": "Si ese correo tiene una cuenta, te enviamos un enlace."}
+
+
+class VerificationPending(BaseModel):
+    verification_required: bool = True
+    email: str
+    sent: bool = True
+
+
+class EmailOnly(BaseModel):
+    email: EmailStr
+
+
+class TokenOnly(BaseModel):
+    token: str = Field(..., min_length=20, max_length=200)
+
+
+class ResetPassword(TokenOnly):
+    password: str = Field(..., min_length=8, max_length=100)
+
+
+async def _send_verification(db: AsyncSession, user: Teacher) -> bool:
+    token = await auth_tokens.issue(db, user.id, auth_tokens.VERIFY)
+    await db.commit()
+    url = email.link(f"/verificar?token={token}")
+    return await email.send_quietly(
+        [user.email], "Verificá tu correo - ProfesorSYS",
+        f'<p>Hola {escape(user.name)},</p><p><a href="{url}">Tocá acá para activar tu cuenta</a>. '
+        "El enlace vale 48 horas.</p>",
+    )
+
+
+async def _notify_superadmins(db: AsyncSession, org_name: str, kind: str, owner: str) -> None:
+    if not email.enabled():
+        return
+    admins = (await db.execute(
+        select(Teacher.email).where(Teacher.is_superadmin == True, Teacher.active == True)  # noqa: E712
+    )).scalars().all()
+    if admins:
+        label = "escuela" if kind == "school" else "profesor independiente"
+        await email.send_quietly(
+            list(admins), f"Cuenta nueva: {org_name}",
+            f"<p>Se registró un {label}: <b>{escape(org_name)}</b> ({escape(owner)}).</p>",
+        )
+
+
+@router.get("/options", summary="Qué permite el registro")
+async def auth_options():
+    return {"email_enabled": email.links_enabled()}
+
+
+@router.post("/verify-email", response_model=Token)
+@limiter.limit("10/minute")
+async def verify_email(request: Request, data: TokenOnly, db: AsyncSession = Depends(get_db)):
+    user_id = await auth_tokens.consume(db, data.token, auth_tokens.VERIFY)
+    user = await db.get(Teacher, user_id) if user_id else None
+    if user is None or not user.active:
+        raise HTTPException(status_code=400, detail="El enlace no vale o ya se usó. Pedí uno nuevo.")
+    user.email_verified = True
+    await db.commit()
+    return Token(access_token=create_access_token(data={"sub": user.email}))
+
+
+@router.post("/resend-verification")
+@limiter.limit("3/minute")
+async def resend_verification(request: Request, data: EmailOnly, db: AsyncSession = Depends(get_db)):
+    if email.links_enabled():
+        user = await teacher.get_by_email(db, email=data.email.strip().lower())
+        if user and user.active and user.email_verified is False:
+            await _send_verification(db, user)
+    return _LINK_SENT
+
+
+@router.post("/forgot-password")
+@limiter.limit("3/minute")
+async def forgot_password(request: Request, data: EmailOnly, db: AsyncSession = Depends(get_db)):
+    if not email.links_enabled():
+        raise HTTPException(
+            status_code=409,
+            detail="La recuperación por correo todavía no está disponible. Pedile a tu administrador una contraseña temporal.",
+        )
+    user = await teacher.get_by_email(db, email=data.email.strip().lower())
+    if user and user.active:
+        token = await auth_tokens.issue(db, user.id, auth_tokens.RESET)
+        await db.commit()
+        url = email.link(f"/restablecer?token={token}")
+        await email.send_quietly(
+            [user.email], "Cambiar contraseña - ProfesorSYS",
+            f'<p><a href="{url}">Tocá acá para elegir una contraseña nueva</a>. El enlace vale 1 hora. '
+            "Si no lo pediste, ignorá este correo.</p>",
+        )
+    return _LINK_SENT
+
+
+@router.post("/reset-password", response_model=Token)
+@limiter.limit("10/minute")
+async def reset_password(request: Request, data: ResetPassword, db: AsyncSession = Depends(get_db)):
+    user_id = await auth_tokens.consume(db, data.token, auth_tokens.RESET)
+    user = await db.get(Teacher, user_id) if user_id else None
+    if user is None or not user.active:
+        raise HTTPException(status_code=400, detail="El enlace no vale o ya se usó. Pedí uno nuevo.")
+    user.password_hash = get_password_hash(data.password)
+    user.must_change_password = False
+    user.email_verified = True  # abrió el enlace en ese correo
+    await db.commit()
+    return Token(access_token=create_access_token(data={"sub": user.email}))
 
 
 @router.post("/login", response_model=Token)
@@ -60,6 +171,12 @@ async def login(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if getattr(teacher_obj, "email_verified", True) is False:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Todavía no verificaste tu correo. Revisá tu bandeja o pedí el enlace de nuevo desde el panel.",
+        )
+
     if not teacher_obj.active:
         await log_event(
             db, request,
@@ -86,12 +203,13 @@ async def login(
     return Token(access_token=access_token, token_type="bearer")
 
 
-@router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
+@router.post("/register", response_model=Token | VerificationPending, status_code=status.HTTP_201_CREATED)
 @limiter.limit("5/minute")
 async def register(
     request: Request,
     teacher_data: TeacherCreate,
     org_name: str = "Mi Escuela",
+    kind: str = Query("independent", pattern="^(independent|school)$"),
     db: AsyncSession = Depends(get_db)
 ):
     """
@@ -130,8 +248,17 @@ async def register(
     # 3. Asociar teacher → organización con rol org_admin
     new_teacher.organization_id = org.id
     new_teacher.role = "org_admin"
-    # El registro independiente nace en el plan gratuito
-    db.add(Subscription(organization_id=org.id, plan="independent_free", status="active", grace_days=7))
+    # Escuela: prueba gratis. Profesor independiente: plan gratuito sin vencimiento
+    if kind == "school":
+        db.add(Subscription(
+            organization_id=org.id, plan=subscriptions.PLAN_SCHOOL, status="trial", grace_days=7,
+            trial_ends_at=subscriptions.add_months(date.today(), subscriptions.SCHOOL_TRIAL_MONTHS),
+        ))
+    else:
+        db.add(Subscription(organization_id=org.id, plan="independent_free", status="active", grace_days=7))
+    # Sin correo configurado no hay forma de verificar: la cuenta queda activa
+    verify = email.links_enabled()
+    new_teacher.email_verified = not verify
     await db.commit()
     await db.refresh(new_teacher)
 
@@ -142,6 +269,10 @@ async def register(
         detail=f"org: {org.name} ({org.slug})",
     )
 
+    await _notify_superadmins(db, org.name, kind, normalized_email)
+    if verify:
+        sent = await _send_verification(db, new_teacher)
+        return VerificationPending(email=normalized_email, sent=sent)
     access_token = create_access_token(data={"sub": new_teacher.email})
     return Token(access_token=access_token, token_type="bearer")
 

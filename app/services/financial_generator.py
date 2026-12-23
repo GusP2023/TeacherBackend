@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from app.services import institution, license_service
 from app.models.teacher import Teacher
 
 
@@ -37,7 +38,9 @@ async def calculate_teacher_payment(
                 Class.teacher_id == teacher.id,
                 Class.date >= period_from,
                 Class.date <= period_to,
-                Attendance.status.in_([AttendanceStatus.PRESENT, AttendanceStatus.ABSENT])
+                license_service.payable_clause(
+                    (await institution.get_profile(db, teacher.organization_id))["license_pays_teacher"]
+                )
             )
         )
         classes = classes_result.scalars().all()

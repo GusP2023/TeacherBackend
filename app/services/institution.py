@@ -6,7 +6,7 @@ Catálogo de materias (tabla instruments): las filas sin organización son el ca
 visible para las escuelas de música; cada escuela puede sumar las suyas y ocultar las comunes.
 """
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.instrument import Instrument
@@ -15,11 +15,12 @@ from app.models.organization import Organization
 MUSIC = "music"
 
 
-def _template(label, subjects, levels, duration, start, end, break_start=None, break_end=None, name=""):
+def _template(label, subjects, levels, duration, start, end, break_start=None, break_end=None, name="",
+              license_mode="recovery"):
     return {
         "name": name, "subject_label": label, "subjects": subjects, "levels": levels,
         "class_duration": duration, "day_start": start, "day_end": end,
-        "break_start": break_start, "break_end": break_end,
+        "break_start": break_start, "break_end": break_end, "license_mode": license_mode,
     }
 
 
@@ -46,12 +47,15 @@ TEMPLATES: dict[str, dict] = {
     ),
     "sports": _template(
         "Disciplina", ["Fútbol", "Básquet", "Natación", "Taekwondo", "Ajedrez"],
-        ["Iniciación", "Intermedio", "Competitivo"], 60, "07:00", "21:00", name="Deportes",
+        ["Iniciación", "Intermedio", "Competitivo"], 60, "07:00", "21:00", name="Deportes", license_mode="none",
     ),
     "generic": _template(
         "Materia", [], ["Inicial", "Intermedio", "Avanzado"], 60, "08:00", "20:00", name="Otra institución",
     ),
 }
+
+# recovery: la licencia da un crédito · record: solo queda anotada · none: no hay licencias
+LICENSE_MODES = ("recovery", "record", "none")
 
 PROFILE_KEYS = (
     "subject_label", "levels", "class_duration", "day_start", "day_end", "break_start", "break_end",
@@ -68,6 +72,10 @@ def resolve(stored: dict | None) -> dict:
         "institution_type": kind,
         **profile,
         "hidden_subject_ids": list(stored.get("hidden_subject_ids") or []),
+        # Lo elegido a mano manda sobre la plantilla; las escuelas anteriores siguen con recuperación
+        "license_mode": stored.get("license_mode") or stored.get("template_license_mode") or "recovery",
+        "license_pays_teacher": bool(stored.get("license_pays_teacher")),
+        "subject_durations": dict(stored.get("subject_durations") or {}),
         "configured": "institution_type" in stored,
     }
 
@@ -75,6 +83,29 @@ def resolve(stored: dict | None) -> dict:
 async def get_profile(db: AsyncSession, organization_id: int | None) -> dict:
     org = await db.get(Organization, organization_id) if organization_id is not None else None
     return resolve(org.profile if org else None)
+
+
+def duration_for(profile: dict, instrument_id: int | None) -> int:
+    """Minutos de una clase de esa materia."""
+    return int(profile["subject_durations"].get(str(instrument_id)) or profile["class_duration"])
+
+
+async def enrollment_duration(db: AsyncSession, enrollment) -> int:
+    """Minutos de una clase de esa inscripción: su horario activo, o la materia, o la escuela."""
+    from app.models.schedule import Schedule
+    from app.models.teacher import Teacher
+
+    scheduled = (await db.execute(
+        select(func.max(Schedule.duration)).where(
+            Schedule.enrollment_id == enrollment.id, Schedule.active == True  # noqa: E712
+        )
+    )).scalar_one_or_none()
+    if scheduled:
+        return scheduled
+    org_id = (await db.execute(
+        select(Teacher.organization_id).where(Teacher.id == enrollment.teacher_id)
+    )).scalar_one_or_none()
+    return duration_for(await get_profile(db, org_id), enrollment.instrument_id)
 
 
 async def catalog(db: AsyncSession, organization_id: int | None, include_inactive: bool = False) -> list[Instrument]:

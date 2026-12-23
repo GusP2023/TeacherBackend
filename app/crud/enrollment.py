@@ -680,7 +680,8 @@ async def reactivate(
 
 async def withdraw(
     db: AsyncSession,
-    enrollment_id: int
+    enrollment_id: int,
+    reason: str | None = None,
 ) -> dict:
     """Retirar una inscripción definitivamente."""
     result = await db.execute(
@@ -698,6 +699,7 @@ async def withdraw(
     
     enrollment.status = EnrollmentStatus.WITHDRAWN
     enrollment.withdrawn_date = today
+    enrollment.withdrawn_reason = (reason or "").strip() or None
     
     schedules_result = await db.execute(
         select(Schedule).where(Schedule.enrollment_id == enrollment_id)
