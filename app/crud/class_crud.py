@@ -4,7 +4,7 @@ CRUD operations for Class model
 
 import logging
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, and_, not_, exists
+from sqlalchemy import select, and_, not_, exists, func
 from sqlalchemy.orm import aliased
 from datetime import datetime, date
 from app.models.class_model import Class, ClassStatus, ClassType
@@ -216,20 +216,22 @@ async def create_recovery(
         )
 
     # Buscar créditos disponibles (LICENSE o MANUAL_ADJUSTMENT) que no hayan sido consumidos
-    # Un crédito está disponible si no existe ninguna RECOVERY_CLASS con consumed_credit_tx_id apuntando a él
+    # Un origen está disponible mientras tenga menos usos que créditos otorgados
     from app.models.credit_transaction import CreditTransaction
 
     # Alias para las tablas de transacciones relacionadas
     RecoveryTx = aliased(CreditTransaction, name='recovery_tx')
     ReversalTx = aliased(CreditTransaction, name='reversal_tx')
 
-    # Subquery: verificar si existe alguna RECOVERY_CLASS que consuma este crédito
-    consumed_subq = exists(
-        select(1)
+    # Cuántas recuperaciones ya usaron cada origen: un ajuste de +3 alcanza para tres
+    used_count = (
+        select(func.count(RecoveryTx.id))
         .where(
             RecoveryTx.consumed_credit_tx_id == CreditTransaction.id,
             RecoveryTx.source_type == CreditTransactionSource.RECOVERY_CLASS
         )
+        .correlate(CreditTransaction)
+        .scalar_subquery()
     )
 
     # Subquery: verificar si existe una LICENSE_REVERSAL posterior para la misma licencia
@@ -263,9 +265,8 @@ async def create_recovery(
                 CreditTransactionSource.MANUAL_ADJUSTMENT,
                 CreditTransactionSource.CLASE_SUELTA_PAYMENT
             ]),
-            CreditTransaction.amount > 0,  # Solo créditos positivos
-            # No está consumido por ninguna RECOVERY_CLASS
-            not_(consumed_subq),
+            # Le queda algo sin usar (descarta también los débitos)
+            CreditTransaction.amount > used_count,
             # Si es LICENSE, no debe haber sido revertida posteriormente
             not_(
                 and_(
@@ -284,11 +285,9 @@ async def create_recovery(
     )
     available_credits = available_credits_result.scalars().all()
 
-    if not available_credits:
-        raise ValueError(f"No hay créditos disponibles para consumir. Créditos actuales: {enrollment.credits}")
-
-    # FIFO: tomar el crédito más antiguo disponible
-    credit_to_consume = available_credits[0]
+    # FIFO: el origen más antiguo disponible. El saldo (validado arriba) manda: los créditos
+    # iniciales de una inscripción no tienen registro de origen y se consumen sin vincular.
+    credit_to_consume = available_credits[0] if available_credits else None
 
     # Crear la clase de recuperación
     class_dict = class_data.model_dump()
@@ -314,7 +313,7 @@ async def create_recovery(
         source_type=CreditTransactionSource.RECOVERY_CLASS,
         reference_id=class_obj.id,
         reference_type=CreditTransactionReferenceType.CLASS,
-        consumed_credit_tx_id=credit_to_consume.id,
+        consumed_credit_tx_id=credit_to_consume.id if credit_to_consume else None,
     )
 
     # Guardar ambos cambios en una transacción

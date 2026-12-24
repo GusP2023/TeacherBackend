@@ -4239,6 +4239,16 @@ async def admin_delete_class(
         )
         enrollment = enrollment_result.scalar_one_or_none()
         if enrollment:
+            # Liberar el origen que usó esta recuperación (igual que al borrarla desde la app)
+            consumed = (await db.execute(
+                select(CreditTransaction).where(
+                    CreditTransaction.enrollment_id == enrollment.id,
+                    CreditTransaction.source_type == CreditTransactionSource.RECOVERY_CLASS,
+                    CreditTransaction.reference_id == class_obj.id,
+                )
+            )).scalars().first()
+            if consumed:
+                consumed.consumed_credit_tx_id = None
             await credit_service.apply(
                 db=db, enrollment=enrollment, amount=1,
                 source_type=CreditTransactionSource.RECOVERY_CLASS_DELETED,
