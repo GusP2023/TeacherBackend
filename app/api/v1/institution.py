@@ -1,15 +1,17 @@
 """Perfil de la institución, plantillas por tipo y materias propias."""
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
+from app.models.branch import Branch
 from app.models.enrollment import Enrollment
 from app.models.instrument import Instrument
 from app.models.organization import Organization
-from app.models.teacher import Teacher
+from app.models.room import Room, room_instruments
+from app.models.teacher import Teacher, teacher_instruments
 from app.schemas.instrument import InstrumentResponse
 from app.schemas.institution import (
     ApplyTemplate, InstitutionProfile, InstitutionProfileUpdate, SubjectCreate, TemplateItem,
@@ -171,6 +173,61 @@ async def create_subject(
         return previous
     subject = Instrument(name=data.name, organization_id=org.id, active=True)
     db.add(subject)
+    await db.commit()
+    await db.refresh(subject)
+    return subject
+
+
+@router.patch("/subjects/{subject_id}", response_model=InstrumentResponse, summary="Renombrar una materia")
+async def rename_subject(
+    subject_id: int,
+    data: SubjectCreate,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(manage),
+):
+    """
+    Las propias cambian de nombre. Las comunes son de todas las escuelas: se crea una copia propia
+    con el nombre nuevo, pasan a ella las inscripciones, profesores y salas de esta escuela y la común se oculta.
+    """
+    org = await _org(db, current_teacher)
+    subject = await db.get(Instrument, subject_id)
+    if subject is None or subject.organization_id not in (None, org.id):
+        raise HTTPException(status_code=404, detail="Materia no encontrada.")
+    if data.name == subject.name:
+        return subject
+    taken = {s.name.lower() for s in await institution.catalog(db, org.id) if s.id != subject_id}
+    taken |= {name.lower() for name in (await db.execute(select(Instrument.name).where(
+        Instrument.organization_id == org.id, Instrument.id != subject_id
+    ))).scalars().all()}
+    if data.name.lower() in taken:
+        raise HTTPException(status_code=409, detail="Ya existe (o existió) una materia con ese nombre.")
+
+    if subject.organization_id == org.id:
+        subject.name = data.name
+    else:
+        old_id = subject.id
+        subject = Instrument(name=data.name, organization_id=org.id, active=True)
+        db.add(subject)
+        await db.flush()
+        teachers = select(Teacher.id).where(Teacher.organization_id == org.id)
+        rooms = select(Room.id).join(Branch, Branch.id == Room.branch_id).where(Branch.organization_id == org.id)
+        await db.execute(update(Enrollment)
+                         .where(Enrollment.instrument_id == old_id, Enrollment.teacher_id.in_(teachers))
+                         .values(instrument_id=subject.id).execution_options(synchronize_session=False))
+        await db.execute(update(teacher_instruments)
+                         .where(teacher_instruments.c.instrument_id == old_id,
+                                teacher_instruments.c.teacher_id.in_(teachers))
+                         .values(instrument_id=subject.id))
+        await db.execute(update(room_instruments)
+                         .where(room_instruments.c.instrument_id == old_id, room_instruments.c.room_id.in_(rooms))
+                         .values(instrument_id=subject.id))
+        profile = dict(org.profile or {})
+        profile["hidden_subject_ids"] = [*(profile.get("hidden_subject_ids") or []), old_id]
+        durations = dict(profile.get("subject_durations") or {})
+        if str(old_id) in durations:
+            durations[str(subject.id)] = durations.pop(str(old_id))
+            profile["subject_durations"] = durations
+        org.profile = profile
     await db.commit()
     await db.refresh(subject)
     return subject

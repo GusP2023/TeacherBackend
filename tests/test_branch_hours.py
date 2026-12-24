@@ -32,6 +32,13 @@ class BranchHoursTests(unittest.TestCase):
         self.assertIsNone(covered["break_start"])
         self.assertEqual(covered["work_days"], ["monday", "saturday"])
 
+    def test_outside_hours(self):
+        blocks = [("monday", "08:00", "12:00"), ("monday", "12:00", "14:00"), ("monday", "16:00", "20:00")]
+        self.assertIsNone(institution.outside_hours(blocks, "monday", "11:30", 60))
+        self.assertIn("16:00 a 20:00", institution.outside_hours(blocks, "monday", "15:00", 45))
+        self.assertIn("16:00", institution.outside_hours(blocks, "monday", "19:30", 45))
+        self.assertIn("cerrado", institution.outside_hours(blocks, "sunday", "10:00", 45))
+
 
 if __name__ == "__main__":
     unittest.main()

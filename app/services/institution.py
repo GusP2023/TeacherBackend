@@ -181,6 +181,89 @@ async def apply_branch_hours(db: AsyncSession, organization_id: int) -> None:
         org.profile = {**(org.profile or {}), **general_hours(blocks)}
 
 
+DAY_NAMES = dict(zip(WEEK, ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")))
+
+
+def outside_hours(blocks, day: str, start: str, duration: int) -> str | None:
+    """Por qué la clase queda fuera de esos bloques, o None si entra entera."""
+    turns: list[list[str]] = []
+    for opens, closes in sorted((o, c) for d, o, c in blocks if d == day):
+        if turns and opens <= turns[-1][1]:
+            turns[-1][1] = max(turns[-1][1], closes)
+        else:
+            turns.append([opens, closes])
+    if not turns:
+        return f"el {DAY_NAMES.get(day, day)} está cerrado"
+    hour, minute = int(start[:2]), int(start[3:5])
+    total = hour * 60 + minute + duration
+    end = f"{total // 60:02d}:{total % 60:02d}"
+    if any(opens <= start[:5] and end <= closes for opens, closes in turns):
+        return None
+    return f"el {DAY_NAMES.get(day, day)} atiende de " + " y de ".join(f"{o} a {c}" for o, c in turns)
+
+
+async def hours_warning(db: AsyncSession, organization_id: int | None, day: str, start: str, duration: int,
+                        branch_id: int | None = None) -> str | None:
+    """Aviso (no bloquea) si la clase cae fuera del horario de la sucursal, o de todas si no se eligió."""
+    from app.models.branch import Branch
+    from app.models.branch_hours import BranchHours
+
+    org = await db.get(Organization, organization_id) if organization_id is not None else None
+    if org is None:
+        return None
+    branches = (await db.execute(
+        select(Branch.id, Branch.name).where(Branch.organization_id == organization_id,
+                                             Branch.active == True)  # noqa: E712
+    )).all()
+    chosen = [b for b in branches if b[0] == branch_id] or branches
+    rows = (await db.execute(
+        select(BranchHours).where(BranchHours.branch_id.in_([b[0] for b in chosen]))
+    )).scalars().all()
+    # Sin horarios cargados en ningún lado no hay contra qué comparar
+    general = opening_blocks(resolve(org.profile)) if "day_start" in (org.profile or {}) else []
+    blocks = []
+    for bid, _ in chosen:
+        own = [r for r in rows if r.branch_id == bid]
+        blocks += branch_blocks(own) if own else general
+    if not chosen:
+        blocks = general
+    if not blocks and not rows:
+        return None
+    reason = outside_hours(blocks, day, start, duration)
+    if not reason:
+        return None
+    where = f" de {chosen[0][1]}" if len(chosen) == 1 and len(branches) > 1 else ""
+    return f"Fuera del horario de atención{where}: {reason}."
+
+
+async def event_warning(db: AsyncSession, organization_id: int | None, day: str, start: str, duration: int,
+                        teacher_id: int, room_id: int | None = None) -> str | None:
+    """Aviso si un evento que viene ocupa ese día de semana y hora, con la sala o el profesor."""
+    from datetime import date
+
+    from sqlalchemy.orm import selectinload
+
+    from app.models.event import Event
+
+    if organization_id is None:
+        return None
+    events = (await db.execute(
+        select(Event).options(selectinload(Event.teachers))
+        .where(Event.organization_id == organization_id, Event.date >= date.today())
+        .order_by(Event.date)
+    )).scalars().all()
+    begin = int(start[:2]) * 60 + int(start[3:5])
+    for event in events:
+        at = event.time_start.hour * 60 + event.time_start.minute
+        if WEEK[event.date.weekday()] != day or not (begin < at + event.duration and at < begin + duration):
+            continue
+        room = room_id is not None and event.room_id == room_id
+        if room or any(t.id == teacher_id for t in event.teachers):
+            what = "la sala" if room else "al profesor"
+            return f"El {event.date:%d/%m} el evento «{event.title}» ocupa {what} a esa hora."
+    return None
+
+
 def duration_for(profile: dict, instrument_id: int | None) -> int:
     """Minutos de una clase de esa materia."""
     return int(profile["subject_durations"].get(str(instrument_id)) or profile["class_duration"])

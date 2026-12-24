@@ -20,6 +20,10 @@ from app.models.class_model import ClassFormat
 from app.schemas.schedule import ScheduleCreate, ScheduleUpdate, ScheduleResponse, ChangeScheduleRequest, ChangeScheduleResponse, ReactivateScheduleRequest, ReactivateScheduleResponse, RemoveScheduleRequest, RemoveScheduleResponse
 from app.api.v1.websocket import notify_data_change
 
+from app.services import institution
+from app.models.room import Room
+from sqlalchemy import select
+
 router = APIRouter()
 
 
@@ -31,6 +35,7 @@ class SlotValidationResponse(BaseModel):
     max_students: int
     existing_format: str | None
     conflict: bool
+    warning: str | None = None
 
 
 @router.get("/", response_model=list[ScheduleResponse])
@@ -85,6 +90,8 @@ async def validate_slot(
     teacher_id: int | None = Query(None, description="ID del profesor a validar. Si no se provee, usa el profesor autenticado"),
     duration: int = Query(45, ge=1, description="Duración de la clase en minutos (default: 45)"),
     exclude_schedule_id: int | None = Query(None, description="Horario que se está cambiando"),
+    branch_id: int | None = Query(None, description="Sucursal donde va a ser la clase"),
+    room_id: int | None = Query(None, description="Sala elegida"),
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
@@ -159,7 +166,24 @@ async def validate_slot(
         exclude_schedule_id=exclude_schedule_id
     )
 
-    return result
+    org_id = (await db.execute(
+        select(Teacher.organization_id).where(Teacher.id == target_teacher_id)
+    )).scalar_one_or_none()
+    if org_id is None:
+        return result
+    if room_id is not None:
+        # La sala dice la sucursal; una de otra escuela se ignora
+        room = await db.get(Room, room_id)
+        if room and room.organization_id == org_id:
+            branch_id = room.branch_id
+        else:
+            room_id = None
+    warnings = [
+        await institution.hours_warning(db, org_id, day, time, duration, branch_id),
+        await institution.event_warning(db, org_id, day, time, duration, target_teacher_id, room_id),
+    ]
+    text = " ".join(w for w in warnings if w)
+    return {**result, "warning": text} if text else result
 
 
 # ========================================

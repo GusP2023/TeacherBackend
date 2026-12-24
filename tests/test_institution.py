@@ -2,10 +2,11 @@
 import unittest
 
 from fastapi import HTTPException
+from sqlalchemy import select
 
 from test_academic_calendar import CalendarTests
 from app.api.v1 import institution as I
-from app.models import Instrument, Organization
+from app.models import Enrollment, Instrument, Organization
 from app.schemas.institution import ApplyTemplate, InstitutionProfileUpdate, SubjectCreate
 from app.services import institution
 
@@ -70,6 +71,29 @@ class InstitutionTests(CalendarTests):
             await I.create_subject(SubjectCreate(name="charango"), self.db, me)
         await I.remove_subject(own.id, self.db, me)
         self.assertNotIn("Charango", await self._names(self.org.id))
+
+    async def test_rename_own_and_common_subject(self) -> None:
+        me = self._me()
+        own = await I.create_subject(SubjectCreate(name="Charango"), self.db, me)
+        self.assertEqual((await I.rename_subject(own.id, SubjectCreate(name="Ronroco"), self.db, me)).id, own.id)
+
+        common = (await self.db.execute(
+            select(Instrument).join(Enrollment, Enrollment.instrument_id == Instrument.id)
+        )).scalars().first()
+        await I.update_profile(InstitutionProfileUpdate(subject_durations={common.id: 70}), self.db, me)
+        with self.assertRaises(HTTPException):
+            await I.rename_subject(common.id, SubjectCreate(name="ronroco"), self.db, me)
+
+        renamed = await I.rename_subject(common.id, SubjectCreate(name="Teclado"), self.db, me)
+        self.assertNotEqual(renamed.id, common.id)
+        self.assertEqual(common.organization_id, None)
+        self.assertNotIn(common.name, await self._names(self.org.id))
+        self.s.expire_all()
+        used = (await self.db.execute(select(Enrollment.instrument_id))).scalars().all()
+        self.assertIn(renamed.id, used)
+        self.assertNotIn(common.id, used)
+        profile = await institution.get_profile(self.db, self.org.id)
+        self.assertEqual(profile["subject_durations"], {str(renamed.id): 70})
 
     async def test_foreign_subject_is_rejected(self) -> None:
         other = Organization(name="Otra", slug="otra")
