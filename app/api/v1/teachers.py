@@ -238,11 +238,11 @@ async def my_events(
         .where(
             Teacher.id == current_teacher.id,
             Event.organization_id == current_teacher.organization_id,
-            # Un día de margen: el servidor va en UTC y la app filtra por su fecha local
-            Event.date >= date.today() - timedelta(days=1),
+            # También los recientes: el calendario de la app muestra semanas pasadas
+            Event.date >= date.today() - timedelta(days=90),
         )
         .order_by(Event.date, Event.time_start)
-        .limit(20)
+        .limit(300)
     )
     return [event_for_teacher(event, current_teacher.id) for event in rows.scalars().unique().all()]
 

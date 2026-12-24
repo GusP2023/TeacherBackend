@@ -4087,6 +4087,7 @@ async def update_event(
 
     data_dict = data.model_dump(exclude_unset=True)
     before = _event_slot(event)
+    old_title = event.title
 
     if "event_type" in data_dict and data.event_type is not None:
         if data.event_type not in EVENT_TYPES:
@@ -4169,8 +4170,15 @@ async def update_event(
     targets: list[int] = []
     now_ids = {t.id for t in event.teachers}
     if _event_slot(event) != before:
+        stayed = [t for t in now_ids if t in before[4]]
+        # Un solo aviso por evento: si todavía no leyó que era nuevo, sigue siendo "Nuevo"
+        unseen = await recovery.supersede_event_notices(db, stayed, old_title, recovery.when(before[0], before[1]))
         targets += recovery.add_notice(
-            db, [t for t in now_ids if t in before[4]], current_teacher.id, f"Cambió el evento: {event.title}",
+            db, [t for t in stayed if t in unseen], current_teacher.id, f"Nuevo evento: {event.title}",
+            f"{recovery.when(event.date, event.time_start)}.",
+        )
+        targets += recovery.add_notice(
+            db, [t for t in stayed if t not in unseen], current_teacher.id, f"Cambió el evento: {event.title}",
             f"Ahora es el {recovery.when(event.date, event.time_start)}.",
         )
     targets += recovery.add_notice(

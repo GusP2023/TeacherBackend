@@ -205,6 +205,20 @@ async def read_notices(db: AsyncSession = Depends(get_db), current_teacher: Teac
     return {"ok": True}
 
 
+@router.post("/teachers/me/notices/{notice_id}/read", summary="Marcar un aviso como leído")
+async def read_notice(
+    notice_id: int, db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
+):
+    await db.execute(
+        update(TeacherNotice)
+        .where(TeacherNotice.id == notice_id, TeacherNotice.teacher_id == current_teacher.id,
+               TeacherNotice.read_at.is_(None))
+        .values(read_at=_now())
+    )
+    await db.commit()
+    return {"ok": True}
+
+
 # ── Secretaría ───────────────────────────────────────────────────────────────
 
 @admin_router.get("/recovery-requests", summary="Pedidos pendientes")

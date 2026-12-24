@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.websocket import notify_data_change
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.models.branch import Branch
@@ -30,6 +31,15 @@ async def _org(db: AsyncSession, current_teacher: Teacher) -> Organization:
     if org is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Sin organización asociada.")
     return org
+
+
+async def _tell_apps(db: AsyncSession, org_id: int) -> None:
+    """Las apps conectadas vuelven a leer las reglas de la escuela (licencias, aprobación, horarios)."""
+    ids = (await db.execute(
+        select(Teacher.id).where(Teacher.organization_id == org_id, Teacher.active.is_(True))
+    )).scalars().all()
+    for teacher_id in ids:
+        await notify_data_change(teacher_id, "institution", "update")
 
 
 async def _own_subject_names(db: AsyncSession, org_id: int) -> set[str]:
@@ -85,6 +95,7 @@ async def update_profile(
     stamp = {} if set(changes) <= {"palette"} else {"institution_type": merged["institution_type"]}
     org.profile = {**(org.profile or {}), **stamp, **changes}
     await db.commit()
+    await _tell_apps(db, org.id)
     return institution.resolve(org.profile)
 
 
@@ -116,6 +127,7 @@ async def apply_template(
         "template_license_mode": template["license_mode"],
     }
     await db.commit()
+    await _tell_apps(db, org.id)
     return institution.resolve(org.profile)
 
 

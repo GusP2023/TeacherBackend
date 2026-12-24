@@ -3,7 +3,7 @@ Quién puede crear una recuperación directamente, cuántos créditos hay reserv
 """
 from datetime import date, time
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.access_scope import has_org_scope
@@ -51,6 +51,23 @@ def add_notice(db: AsyncSession, teacher_ids, actor_id: int | None, title: str, 
     for teacher_id in targets:
         db.add(TeacherNotice(teacher_id=teacher_id, title=title[:200], body=body))
     return targets
+
+
+async def supersede_event_notices(db: AsyncSession, teacher_ids, title: str, old_when: str) -> set[int]:
+    """
+    Quita los avisos sin leer del mismo evento (mismo nombre y fecha anterior), para que quede uno solo.
+    Devuelve quiénes todavía no habían leído que el evento era nuevo.
+    """
+    if not teacher_ids:
+        return set()
+    rows = (await db.execute(
+        delete(TeacherNotice)
+        .where(TeacherNotice.teacher_id.in_(list(teacher_ids)), TeacherNotice.read_at.is_(None),
+               TeacherNotice.title.in_((f"Nuevo evento: {title}"[:200], f"Cambió el evento: {title}"[:200])),
+               TeacherNotice.body.contains(old_when, autoescape=True))
+        .returning(TeacherNotice.teacher_id, TeacherNotice.title)
+    )).all()
+    return {teacher_id for teacher_id, found in rows if found.startswith("Nuevo evento")}
 
 
 async def push(teacher_ids: list[int]) -> None:

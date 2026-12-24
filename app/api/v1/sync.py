@@ -11,7 +11,7 @@ Estrategia:
 3. Offline → usar datos de localStorage (UX instantáneo)
 """
 
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from typing import Optional, List, Literal, Any
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, Query
@@ -91,7 +91,7 @@ async def sync_initial(
         Objeto con TODOS los datos del año + metadata de sync
     """
     # Timestamp de sincronización
-    sync_time = datetime.now(timezone.utc)
+    sync_time = datetime.now(timezone.utc) - timedelta(seconds=30)  # margen: ver sync_delta
 
     # ========================================
     # RANGO DE FECHAS EXTENDIDO
@@ -249,6 +249,10 @@ async def sync_delta(
     - Data version check (forzar full sync si versión desactualizada)
     """
     from datetime import datetime
+
+    # La próxima sincronización parte de ANTES de leer, con margen: lo que se guarde mientras
+    # se arma esta respuesta vuelve a llegar, en vez de perderse. La app pisa por id.
+    started = datetime.now() - timedelta(seconds=30)
 
     # ========================================
     # CHECK DATA VERSION
@@ -433,7 +437,7 @@ async def sync_delta(
         "calendar": await _sync_calendar(db, current_teacher.organization_id),
         "institution": profile,
         "instruments": [InstrumentResponse.model_validate(s) for s in instruments],
-        "sync_timestamp": datetime.now().isoformat()
+        "sync_timestamp": started.isoformat()
     }
 
 
