@@ -26,6 +26,7 @@ from app.core.holidays import ALL_HOLIDAYS  # noqa: E402
 from app.core.permissions import PERMISSION_DEFAULTS  # noqa: E402
 from app.models import Base  # noqa: E402
 from app.models.academic import AcademicBreak, AcademicHoliday, AcademicYear, HolidayTemplate  # noqa: E402
+from app.models.organization import Organization  # noqa: E402
 from app.schemas import academic as S  # noqa: E402
 from app.scripts import manage_holidays as H  # noqa: E402
 
@@ -49,6 +50,9 @@ class _AsyncSession:
 
     def add(self, obj: Any) -> None:
         self.s.add(obj)
+
+    async def get(self, model: Any, ident: Any) -> Any:
+        return self.s.get(model, ident)
 
     async def delete(self, obj: Any) -> None:
         self.s.delete(obj)
@@ -82,7 +86,7 @@ class AcademicTests(unittest.IsolatedAsyncioTestCase):
         Base.metadata.create_all(
             self.engine,
             tables=[AcademicYearReport.__table__, AcademicYear.__table__, AcademicBreak.__table__, AcademicHoliday.__table__,
-                    HolidayTemplate.__table__],
+                    HolidayTemplate.__table__, Organization.__table__],
         )
         self.session = Session(self.engine, expire_on_commit=False)
         self.db: Any = _AsyncSession(self.session)
@@ -120,6 +124,20 @@ class AcademicTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_status(403, M.list_academic_years(db=self.db, current_teacher=indep))
 
     # ── Settings ─────────────────────────────────────────────────────────
+    async def test_annual_fee_checkbox_writes_the_institution_flag(self) -> None:
+        org = Organization(id=10, name="Escuela", slug="escuela", profile={"palette": "azul"})
+        self.session.add(org)
+        self.session.commit()
+        year = await self._year(settings={"credit_expiry_warning_days": 45})
+        self.assertNotIn("charges_enrollment_fee", org.profile)  # sin tocar la casilla no cambia nada
+
+        for value in (False, True):
+            await M.update_academic_year(
+                year_id=year.id, data=S.AcademicYearUpdate(settings={"annual_fee_enabled": value}),
+                db=self.db, current_teacher=ME,
+            )
+            self.assertEqual(org.profile, {"palette": "azul", "charges_enrollment_fee": value})
+
     async def test_defaults_and_copy_from_previous_year(self) -> None:
         first = await self._year("2026", date(2026, 1, 1), date(2026, 12, 31))
         self.assertEqual(first.status, "draft")

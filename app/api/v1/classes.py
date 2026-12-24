@@ -14,6 +14,7 @@ from app.core.security import get_current_teacher, require_permission
 from app.crud import class_crud, enrollment
 from app.models.teacher import Teacher
 from app.schemas.class_schema import ClassCreate, ClassUpdate, ClassResponse
+from app.services import recovery
 from app.api.v1.websocket import notify_data_change
 
 router = APIRouter()
@@ -198,6 +199,14 @@ async def create_recovery_class(
         detail="No tienes permiso para crear clases en esta inscripción",
     )
     
+    # En una institución el profesor propone (/recovery-requests). Lo armado con parciales
+    # entra directo y secretaría lo verifica después.
+    if not class_data.partial_sessions and await recovery.needs_approval(db, current_teacher):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Las recuperaciones necesitan aprobación de secretaría. Actualizá la app.",
+        )
+
     # Crear la recuperación (el CRUD valida créditos y descuenta automáticamente)
     try:
         new_recovery = await class_crud.create_recovery(db, class_data)

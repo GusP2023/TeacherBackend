@@ -1,0 +1,58 @@
+"""
+Quién puede crear una recuperación directamente, cuántos créditos hay reservados y avisos al profesor.
+"""
+from datetime import date, time
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.access_scope import has_org_scope
+from app.core.permissions import resolve_permissions
+from app.models.recovery import RecoveryRequest, TeacherNotice
+from app.services import subscriptions
+
+APPROVE_PERMISSION = "students.edit_schedule"
+
+
+def can_approve(teacher) -> bool:
+    """Secretaría o dirección: ve a todos los profesores y puede cambiar horarios."""
+    if not has_org_scope(teacher):
+        return False
+    perms = resolve_permissions(teacher.role, teacher.organization_id, teacher.custom_permissions)
+    return bool(perms.get(APPROVE_PERMISSION))
+
+
+async def needs_approval(db: AsyncSession, teacher) -> bool:
+    """En una institución, el profesor propone. El independiente crea directo."""
+    if teacher.organization_id is None or can_approve(teacher):
+        return False
+    sub = await subscriptions.get(db, teacher.organization_id)
+    return sub is None or sub.plan == subscriptions.PLAN_SCHOOL
+
+
+async def reserved_credits(db: AsyncSession, enrollment_id: int) -> int:
+    return (await db.execute(
+        select(func.count()).select_from(RecoveryRequest)
+        .where(RecoveryRequest.enrollment_id == enrollment_id, RecoveryRequest.status == "pending",
+               RecoveryRequest.date >= date.today())  # el vencido ya no retiene el crédito
+    )).scalar_one()
+
+
+def when(day: date, at: time) -> str:
+    return f"{day:%d/%m} a las {at:%H:%M}"
+
+
+def add_notice(db: AsyncSession, teacher_ids, actor_id: int | None, title: str, body: str) -> list[int]:
+    """Agrega el aviso (sin commit) a cada profesor menos a quien hizo el cambio. Devuelve a quiénes."""
+    targets = [t for t in dict.fromkeys(teacher_ids) if t is not None and t != actor_id]
+    for teacher_id in targets:
+        db.add(TeacherNotice(teacher_id=teacher_id, title=title[:200], body=body))
+    return targets
+
+
+async def push(teacher_ids: list[int]) -> None:
+    """Después del commit: despierta las apps conectadas para que lean sus avisos."""
+    from app.api.v1.websocket import notify_data_change
+
+    for teacher_id in teacher_ids:
+        await notify_data_change(teacher_id, "notice", "create")

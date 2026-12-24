@@ -64,6 +64,7 @@ from app.models.student import Student
 from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
 from app.models.enrollment import Enrollment, EnrollmentStatus
+from app.services import recovery
 from app.services import institution, room_periods
 from sqlalchemy import delete as sql_delete
 from app.models.room_period import RoomPeriod
@@ -3844,7 +3845,7 @@ async def check_event(
     data: EventCheck,
     exclude_id: int | None = None,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("org.manage_events")),
 ):
     org_id = current_teacher.organization_id
     if not org_id:
@@ -3937,8 +3938,13 @@ async def create_event(
     event.students = validated_students
     await _ensure_no_event_clash(db, event)
     db.add(event)
+    targets = recovery.add_notice(
+        db, [t.id for t in validated_teachers], current_teacher.id, f"Nuevo evento: {event.title}",
+        f"{recovery.when(event.date, event.time_start)}.",
+    )
     await db.commit()
     await db.refresh(event)
+    await recovery.push(targets)
     return build_event_response(event)
 
 
@@ -4001,7 +4007,7 @@ async def list_events(
 async def get_event(
     event_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+    current_teacher: Teacher = Depends(require_permission("org.manage_events")),
 ):
     if not current_teacher.organization_id:
         raise HTTPException(
@@ -4135,8 +4141,25 @@ async def update_event(
     if _event_slot(event) != before:
         await _ensure_no_event_clash(db, event, exclude_id=event.id)
 
+    targets: list[int] = []
+    now_ids = {t.id for t in event.teachers}
+    if _event_slot(event) != before:
+        targets += recovery.add_notice(
+            db, [t for t in now_ids if t in before[4]], current_teacher.id, f"Cambió el evento: {event.title}",
+            f"Ahora es el {recovery.when(event.date, event.time_start)}.",
+        )
+    targets += recovery.add_notice(
+        db, now_ids - before[4], current_teacher.id, f"Nuevo evento: {event.title}",
+        f"{recovery.when(event.date, event.time_start)}.",
+    )
+    targets += recovery.add_notice(
+        db, before[4] - now_ids, current_teacher.id, f"Ya no participás: {event.title}",
+        f"El evento del {recovery.when(before[0], before[1])}.",
+    )
+
     await db.commit()
     await db.refresh(event)
+    await recovery.push(targets)
     return build_event_response(event)
 
 
@@ -4168,8 +4191,13 @@ async def delete_event(
             detail="Evento no encontrado en tu organización.",
         )
 
+    targets = recovery.add_notice(
+        db, [t.id for t in event.teachers], current_teacher.id, f"Evento cancelado: {event.title}",
+        f"Era el {recovery.when(event.date, event.time_start)}.",
+    )
     await db.delete(event)
     await db.commit()
+    await recovery.push(targets)
     return {"deleted": True, "event_id": event_id}
 
 
@@ -4241,6 +4269,11 @@ class AdminClassResponse(BaseModel):
     attendance_notes: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+def _class_student(class_obj: Class) -> str:
+    enrollment = class_obj.enrollment
+    return enrollment.student.name if enrollment and enrollment.student else "Clase"
 
 
 class AdminClassUpdate(BaseModel):
@@ -4362,9 +4395,14 @@ async def admin_delete_class(
             await db.flush()
 
     teacher_id = class_obj.teacher_id
+    targets = recovery.add_notice(
+        db, [teacher_id], current_teacher.id, "Se quitó una clase de tu agenda",
+        f"{_class_student(class_obj)}: {recovery.when(class_obj.date, class_obj.time)}.",
+    )
     await db.delete(class_obj)
     await db.commit()
     await notify_data_change(teacher_id, "class", "delete", class_id)
+    await recovery.push(targets)
     return {"deleted": True, "class_id": class_id}
 
 
@@ -4391,12 +4429,23 @@ async def admin_update_class(
 
     class_obj = await _get_class_for_org(db, class_id, current_teacher.organization_id)
 
+    def placed() -> tuple:
+        return (class_obj.date, class_obj.time, class_obj.duration, class_obj.room_id, class_obj.status)
+
+    before = placed()
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(class_obj, field, value)
+    targets = [] if placed() == before else recovery.add_notice(
+        db, [class_obj.teacher_id], current_teacher.id, "Cambió una clase",
+        f"{_class_student(class_obj)}: era el {recovery.when(before[0], before[1])}, "
+        f"queda el {recovery.when(class_obj.date, class_obj.time)}"
+        + (" en otra sala." if class_obj.room_id != before[3] else "."),
+    )
 
     await db.commit()
     await db.refresh(class_obj)
     await notify_data_change(class_obj.teacher_id, "class", "update", class_obj.id)
+    await recovery.push(targets)
     return _build_admin_class_response(class_obj)
 
 
@@ -6714,6 +6763,55 @@ async def update_cash_account(
         updated_at=account.updated_at,
         current_balance=current_balance,
     )
+
+
+@router.delete(
+    "/cash-accounts/{account_id}",
+    summary="Eliminar una cuenta que nunca se usó",
+)
+async def delete_cash_account(
+    account_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("finances.manage_accounts")),
+):
+    """Solo borra cuentas sin ningún registro asociado; las usadas se desactivan."""
+    if not current_teacher.organization_id:
+        raise HTTPException(status_code=400, detail="Sin organización asociada.")
+
+    result = await db.execute(
+        select(CashAccount).where(
+            CashAccount.id == account_id,
+            CashAccount.organization_id == current_teacher.organization_id,
+        )
+    )
+    account = result.scalar_one_or_none()
+    if not account:
+        raise HTTPException(status_code=404, detail="Cuenta no encontrada en tu organización.")
+
+    in_use = HTTPException(
+        status_code=409,
+        detail="Esta cuenta ya tiene cobros, pagos o movimientos y no se puede eliminar. Desactivala.",
+    )
+    # Incluye registros anulados y auditorías: son historial.
+    references = (
+        Payment.account_id == account.id,
+        Expense.account_id == account.id,
+        ExpenseAudit.account_id == account.id,
+        PersonnelPayment.account_id == account.id,
+        PersonnelPaymentAudit.account_id == account.id,
+        or_(AccountMovement.account_id == account.id, AccountMovement.related_account_id == account.id),
+    )
+    for condition in references:
+        if await db.scalar(select(func.count()).where(condition)):
+            raise in_use
+
+    try:
+        await db.delete(account)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise in_use
+    return {"deleted": True, "account_id": account_id}
 
 
 @router.get(

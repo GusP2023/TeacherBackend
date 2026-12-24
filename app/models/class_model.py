@@ -35,8 +35,8 @@ Formatos:
     group: N alumnos → cobra tariff_group × N
 """
 
-from datetime import date as dt_date, time as dt_time
-from sqlalchemy import Integer, Date, Time, ForeignKey, Enum as SQLEnum, JSON
+from datetime import date as dt_date, datetime, time as dt_time
+from sqlalchemy import Integer, Date, DateTime, Time, ForeignKey, Enum as SQLEnum, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from typing import Optional, TYPE_CHECKING
 import enum
@@ -232,6 +232,12 @@ class Class(Base, TimestampMixin):
         comment="Array de sesiones parciales de recuperación: [{date: 'YYYY-MM-DD', time: 'HH:MM', minutes: 15|30}]"
     )
     
+    # Recuperación armada con parciales: secretaría confirma que todas las partes son suyas
+    partials_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    partials_verified_by: Mapped[int | None] = mapped_column(
+        ForeignKey("teachers.id", ondelete="SET NULL"), nullable=True
+    )
+
     # ========================================
     # ESTADO Y TIPO
     # ========================================
@@ -291,6 +297,7 @@ class Class(Base, TimestampMixin):
     
     teacher: Mapped["Teacher"] = relationship(
         back_populates="classes",
+        foreign_keys=[teacher_id],
         lazy="selectin"
     )
     

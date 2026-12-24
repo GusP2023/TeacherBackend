@@ -22,6 +22,7 @@ from app.core.database import get_db
 from app.core.security import get_current_teacher
 from app.core.config import settings
 from app.services.academic_calendar import load_calendar
+from app.services import recovery
 from app.services import institution
 from app.schemas.instrument import InstrumentResponse
 from app.models import (
@@ -165,6 +166,7 @@ async def sync_initial(
     # 6. CARGAR INSTRUMENTOS
     # ========================================
     profile, instruments = await institution.sync_payload(db, current_teacher.organization_id)
+    profile = {**profile, "recovery_approval": await recovery.needs_approval(db, current_teacher)}
 
     # ========================================
     # 7. CARGAR NOTAS DEL PROFESOR
@@ -412,6 +414,7 @@ async def sync_delta(
     valid_attendance_ids = [row[0] for row in valid_att_result.all()]
 
     profile, instruments = await institution.sync_payload(db, current_teacher.organization_id)
+    profile = {**profile, "recovery_approval": await recovery.needs_approval(db, current_teacher)}
     return {
         "needs_full_sync": False,
         "schedules": {

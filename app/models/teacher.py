@@ -283,6 +283,7 @@ class Teacher(Base, TimestampMixin):
 
     classes: Mapped[List["Class"]] = relationship(
         back_populates="teacher",
+        foreign_keys="Class.teacher_id",
         cascade="all, delete-orphan",
         lazy="noload"
     )

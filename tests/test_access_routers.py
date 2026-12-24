@@ -200,10 +200,11 @@ class ClassesTests(MatrixMixin, unittest.IsolatedAsyncioTestCase):
 
     async def test_create_recovery_for_teacher(self) -> None:
         async def invoke(db: _FakeDB, me: Any, owner: int) -> Any:
-            data = SimpleNamespace(teacher_id=owner, enrollment_id=4)
+            data = SimpleNamespace(teacher_id=owner, enrollment_id=4, partial_sessions=[])
             with patch.object(C.enrollment, "get", new=AsyncMock(return_value=SimpleNamespace(teacher_id=owner))), \
                  patch.object(C.class_crud, "create_recovery", new=AsyncMock(return_value=self._cls(owner))), \
-                 patch.object(C, "notify_data_change", new=AsyncMock()):
+                 patch.object(C, "notify_data_change", new=AsyncMock()), \
+                 patch.object(C.recovery, "needs_approval", new=AsyncMock(return_value=False)):
                 return await C.create_recovery_class(class_data=data, db=db, current_teacher=me)  # type: ignore[arg-type]
         await self.run_matrix(invoke)
 

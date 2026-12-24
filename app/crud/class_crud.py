@@ -159,7 +159,8 @@ async def create(db: AsyncSession, class_data: ClassCreate) -> Class:
 
 async def create_recovery(
     db: AsyncSession,
-    class_data: ClassCreate
+    class_data: ClassCreate,
+    take_partials: bool = True,
 ) -> Class | None:
     """
     Crear una clase de recuperación (con validación de créditos)
@@ -295,10 +296,11 @@ async def create_recovery(
 
     # Si el enrollment todavía tiene partial_sessions activas, moverlas a la clase de recuperación.
     partial_sessions = class_dict.get('partial_sessions') or []
-    if not partial_sessions and enrollment.partial_sessions:
-        partial_sessions = enrollment.partial_sessions
+    if take_partials:
+        if not partial_sessions and enrollment.partial_sessions:
+            partial_sessions = enrollment.partial_sessions
+        enrollment.partial_sessions = []
     class_dict['partial_sessions'] = partial_sessions
-    enrollment.partial_sessions = []
 
     class_obj = Class(**class_dict)
 

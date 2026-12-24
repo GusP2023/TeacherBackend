@@ -21,6 +21,7 @@ from app.models.academic import (
     AcademicBreak, AcademicHoliday, AcademicYear, AcademicYearStatus, HolidayScope, HolidayTemplate,
 )
 from app.models.attendance import Attendance, AttendanceStatus
+from app.models.organization import Organization
 from app.models.teacher import Teacher
 from app.services import license_service
 from app.services.break_licenses import break_rows
@@ -85,6 +86,18 @@ def _validate_settings(base: dict[str, Any], changes: dict[str, Any] | None) -> 
     except ValidationError as exc:
         raise _unprocessable([{"loc": list(e["loc"]), "msg": e["msg"]} for e in exc.errors()])
     return merged.model_dump(mode="json")
+
+
+async def _apply_enrollment_fee(db: AsyncSession, org_id: int, changes: dict[str, Any] | None) -> None:
+    """
+    «Se cobra matrícula» es un solo dato: el del perfil de la institución, que leen el panel y la app.
+    La casilla de la gestión lo escribe solo cuando viene en el pedido (sin commit).
+    """
+    if not changes or "annual_fee_enabled" not in changes:
+        return
+    org = await db.get(Organization, org_id)
+    if org is not None:
+        org.profile = {**(org.profile or {}), "charges_enrollment_fee": bool(changes["annual_fee_enabled"])}
 
 
 async def _ensure_no_year_overlap(
@@ -252,6 +265,7 @@ async def create_academic_year(
         settings=_validate_settings(dict(previous.settings or {}) if previous else {}, data.settings),
     )
     db.add(year)
+    await _apply_enrollment_fee(db, org_id, data.settings)
     await _copy_template_holidays(db, org_id, data.start_date, data.end_date, data.include_departmental)
     changes = await holiday_sync.sync(db, org_id)
     await _commit(db, "No se pudo crear la gestión: el nombre o un feriado ya existe.")
@@ -295,6 +309,7 @@ async def update_academic_year(
 
     if data.settings is not None:
         year.settings = _validate_settings(dict(year.settings or {}), data.settings)
+        await _apply_enrollment_fee(db, org_id, data.settings)
     year.name, year.start_date, year.end_date = name, start, end
 
     await _commit(db, _NAME_CONFLICT)
