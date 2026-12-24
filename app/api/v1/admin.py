@@ -32,6 +32,7 @@ from sqlalchemy.exc import IntegrityError
 # pyrefly: ignore [missing-import]
 from sqlalchemy.orm import selectinload, joinedload
 # pyrefly: ignore [missing-import]
+from types import SimpleNamespace
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 
 # pyrefly: ignore [missing-import]
@@ -3752,27 +3753,94 @@ def _event_slot(event: Event) -> tuple:
             {t.id for t in event.teachers}, {s.id for s in event.students})
 
 
-async def _ensure_no_event_clash(db: AsyncSession, event: Event, exclude_id: int | None = None) -> None:
-    """409 si otro evento del mismo día y horario comparte sala, profesores o alumnos."""
-    result = await db.execute(
-        select(Event).where(Event.organization_id == event.organization_id, Event.date == event.date)
-    )
+def _occupied(room: bool, teachers: list[str], students: list[str]) -> str:
+    """Qué comparte con el evento; vacío si no comparte nada."""
+    parts = ["la sala"] if room else []
+    parts += [f"al profesor {name}" for name in teachers]
+    parts += [f"al alumno {name}" for name in students]
+    return ", ".join(parts)
+
+
+async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = None) -> list[str]:
+    """Eventos y clases del mismo día y horario que comparten sala, profesores o alumnos."""
     start = event.time_start.hour * 60 + event.time_start.minute
     teacher_ids = {t.id for t in event.teachers}
     student_ids = {s.id for s in event.students}
-    for other in result.scalars().all():
-        other_start = other.time_start.hour * 60 + other.time_start.minute
-        if other.id == exclude_id or start >= other_start + other.duration or other_start >= start + event.duration:
+
+    def overlaps(at, minutes) -> bool:
+        other_start = at.hour * 60 + at.minute
+        return start < other_start + minutes and other_start < start + event.duration
+
+    conflicts: list[str] = []
+    events = await db.execute(
+        select(Event).where(Event.organization_id == event.organization_id, Event.date == event.date)
+    )
+    for other in events.scalars().all():
+        if other.id == exclude_id or not overlaps(other.time_start, other.duration):
             continue
-        busy = [t.name for t in other.teachers if t.id in teacher_ids]
-        busy += [s.name for s in other.students if s.id in student_ids]
-        if event.room_id is not None and other.room_id == event.room_id:
-            busy.insert(0, "la sala")
+        busy = _occupied(
+            event.room_id is not None and other.room_id == event.room_id,
+            [t.name for t in other.teachers if t.id in teacher_ids],
+            [s.name for s in other.students if s.id in student_ids],
+        )
         if busy:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Choca con el evento «{other.title}» de las {other.time_start:%H:%M}: ya ocupa {', '.join(busy)}.",
-            )
+            conflicts.append(f"Choca con el evento «{other.title}» de las {other.time_start:%H:%M}: ocupa {busy}.")
+
+    classes = await db.execute(
+        select(Class)
+        .options(selectinload(Class.teacher), selectinload(Class.enrollment).selectinload(Enrollment.student))
+        .join(Teacher, Teacher.id == Class.teacher_id)
+        .where(Teacher.organization_id == event.organization_id, Class.date == event.date,
+               Class.status != ClassStatus.CANCELLED)
+        .order_by(Class.time)
+    )
+    for cls in classes.scalars().all():
+        if not overlaps(cls.time, cls.duration):
+            continue
+        student = cls.enrollment.student if cls.enrollment else None
+        busy = _occupied(
+            event.room_id is not None and cls.room_id == event.room_id,
+            [cls.teacher.name] if cls.teacher_id in teacher_ids else [],
+            [student.name] if student and student.id in student_ids else [],
+        )
+        if busy:
+            who = student.name if student else "otro alumno"
+            conflicts.append(f"Choca con la clase de {who} de las {cls.time:%H:%M}: ocupa {busy}.")
+    return list(dict.fromkeys(conflicts))
+
+
+async def _ensure_no_event_clash(db: AsyncSession, event: Event, exclude_id: int | None = None) -> None:
+    conflicts = await _event_conflicts(db, event, exclude_id)
+    if conflicts:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=" ".join(conflicts))
+
+
+class EventCheck(BaseModel):
+    date: datetime_date
+    time_start: time_module
+    duration: int = Field(..., gt=0)
+    room_id: int | None = None
+    teacher_ids: list[int] = Field(default_factory=list)
+    student_ids: list[int] = Field(default_factory=list)
+
+
+@router.post("/events/check", summary="Avisar choques de un evento antes de guardarlo")
+async def check_event(
+    data: EventCheck,
+    exclude_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("org.manage_users")),
+):
+    org_id = current_teacher.organization_id
+    if not org_id:
+        return {"conflicts": []}
+    draft = SimpleNamespace(
+        organization_id=org_id, date=data.date, time_start=data.time_start, duration=data.duration,
+        room_id=data.room_id,
+        teachers=await _load_teachers_for_organization(db, data.teacher_ids, org_id),
+        students=await _load_students_for_organization(db, data.student_ids, org_id),
+    )
+    return {"conflicts": await _event_conflicts(db, draft, exclude_id)}
 
 
 @router.post(
@@ -7485,7 +7553,7 @@ async def generate_matricula(
         discount_applied=Decimal("0.00"),
         final_amount=enrollment.enrollment_fee,
         status=BillingPeriodStatus.PENDING,
-        due_date=date.today(),
+        due_date=max(date.today(), enrollment.enrolled_date),
         notes=None,
     )
     db.add(bp)

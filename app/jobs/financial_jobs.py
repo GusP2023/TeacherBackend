@@ -118,7 +118,11 @@ async def generate_billing_periods(
     logger.info(f"generate_billing_periods: procesando para {period_year}-{period_month:02d}")
     
     # Obtener enrollments activos
-    enrollment_query = select(Enrollment).where(Enrollment.status == EnrollmentStatus.ACTIVE)
+    next_month = date(period_year + (period_month == 12), period_month % 12 + 1, 1)
+    enrollment_query = select(Enrollment).where(
+        Enrollment.status == EnrollmentStatus.ACTIVE,
+        Enrollment.enrolled_date < next_month,  # sin cuotas de antes de inscribirse
+    )
     if organization_id is not None:
         enrollment_query = (
             enrollment_query

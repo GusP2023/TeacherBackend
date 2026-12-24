@@ -16,10 +16,17 @@ def event(id, at=time(16, 0), duration=60, room=None, teachers=(), students=()):
               students=[NS(id=s, name=f"Alumno {s}") for s in students])
 
 
-def db_with(*others):
-    result = MagicMock()
-    result.scalars.return_value.all.return_value = list(others)
-    return NS(execute=AsyncMock(return_value=result))
+def db_with(*others, classes=()):
+    def result(items):
+        mock = MagicMock()
+        mock.scalars.return_value.all.return_value = list(items)
+        return mock
+    return NS(execute=AsyncMock(side_effect=[result(others), result(classes)]))
+
+
+def lesson(room=None, teacher=5, student=9, at=time(16, 0)):
+    return NS(time=at, duration=45, room_id=room, teacher_id=teacher, teacher=NS(name=f"Profe {teacher}"),
+              enrollment=NS(student=NS(id=student, name=f"Alumno {student}")))
 
 
 class EventClashTests(unittest.IsolatedAsyncioTestCase):
@@ -33,6 +40,13 @@ class EventClashTests(unittest.IsolatedAsyncioTestCase):
         for other, new in ((event(1, room=3), event(None, room=3)), (event(1, students=[9]), event(None, students=[9]))):
             with self.assertRaises(HTTPException):
                 await _ensure_no_event_clash(db_with(other), new)
+
+    async def test_a_class_in_the_room_is_named(self):
+        other = event(1, room=3, teachers=[5])
+        with self.assertRaises(HTTPException) as error:
+            await _ensure_no_event_clash(db_with(other, classes=[lesson(room=2, teacher=7)]),
+                                         event(None, room=2))
+        self.assertEqual(error.exception.detail, "Choca con la clase de Alumno 9 de las 16:00: ocupa la sala.")
 
     async def test_back_to_back_and_unrelated_events_are_allowed(self):
         await _ensure_no_event_clash(db_with(event(1, teachers=[5])), event(None, at=time(17, 0), teachers=[5]))
