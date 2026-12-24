@@ -69,7 +69,7 @@ from app.models.room_period import RoomPeriod
 from app.models.enrollment_note import EnrollmentNote
 from app.models.billing_period import BillingPeriod, BillingPeriodStatus
 from app.models.payment import Payment, PaymentConcept, PaymentMethod
-from app.services import credit_service, license_service
+from app.services import credit_service, license_service, single_class_credits
 from app.models.credit_transaction import CreditTransaction, CreditTransactionSource, CreditTransactionReferenceType
 from app.models.personnel_payment import PersonnelPayment, PersonnelPaymentStatus
 from app.models.personnel_payment_audit import PersonnelPaymentAudit
@@ -1171,6 +1171,8 @@ async def _recalculate_billing_status(db: AsyncSession, billing_period_id: int) 
         bp.status = BillingPeriodStatus.PARTIAL
     else:
         bp.status = BillingPeriodStatus.PAID
+
+    await single_class_credits.sync(db, bp)
 
 
 def _build_bp_response(bp: BillingPeriod, amount_paid: Decimal,

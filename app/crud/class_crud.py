@@ -243,13 +243,25 @@ async def create_recovery(
         )
     )
 
+    # Subquery: el pago de clase suelta que dio el crédito fue anulado
+    payment_reverted_subq = exists(
+        select(1)
+        .where(
+            ReversalTx.enrollment_id == CreditTransaction.enrollment_id,
+            ReversalTx.source_type == CreditTransactionSource.CLASE_SUELTA_PAYMENT_REVERTED,
+            ReversalTx.reference_id == CreditTransaction.reference_id,
+            ReversalTx.created_at >= CreditTransaction.created_at
+        )
+    )
+
     available_credits_result = await db.execute(
         select(CreditTransaction)
         .where(
             CreditTransaction.enrollment_id == class_data.enrollment_id,
             CreditTransaction.source_type.in_([
                 CreditTransactionSource.LICENSE,
-                CreditTransactionSource.MANUAL_ADJUSTMENT
+                CreditTransactionSource.MANUAL_ADJUSTMENT,
+                CreditTransactionSource.CLASE_SUELTA_PAYMENT
             ]),
             CreditTransaction.amount > 0,  # Solo créditos positivos
             # No está consumido por ninguna RECOVERY_CLASS
@@ -259,6 +271,12 @@ async def create_recovery(
                 and_(
                     CreditTransaction.source_type == CreditTransactionSource.LICENSE,
                     reversed_subq
+                )
+            ),
+            not_(
+                and_(
+                    CreditTransaction.source_type == CreditTransactionSource.CLASE_SUELTA_PAYMENT,
+                    payment_reverted_subq
                 )
             )
         )

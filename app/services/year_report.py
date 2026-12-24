@@ -18,7 +18,12 @@ from app.models.teacher import Teacher
 from app.services.pdf import Document, money
 
 
-async def debtors(db: AsyncSession, org_id: int, until: date) -> list[dict]:
+def covered_date(period_year: int | None, period_month: int | None, due_date: date) -> date:
+    """La fecha que ubica un cobro en una gestión: su mes, o el vencimiento si no tiene mes."""
+    return date(period_year, period_month, 1) if period_year and period_month else due_date
+
+
+async def debtors(db: AsyncSession, org_id: int, until: date, covered_until: date | None = None) -> list[dict]:
     """Alumnos con cobros vencidos hasta `until`, con lo que falta pagar."""
     paid = (
         select(Payment.billing_period_id, func.sum(Payment.amount).label("paid"))
@@ -28,7 +33,8 @@ async def debtors(db: AsyncSession, org_id: int, until: date) -> list[dict]:
     )
     rows = (await db.execute(
         select(Student.id, Student.name, Student.phone, Student.tutor_name, BillingPeriod.due_date,
-               BillingPeriod.final_amount, func.coalesce(paid.c.paid, 0))
+               BillingPeriod.final_amount, func.coalesce(paid.c.paid, 0),
+               BillingPeriod.period_year, BillingPeriod.period_month)
         .join(Enrollment, Enrollment.id == BillingPeriod.enrollment_id)
         .join(Student, Student.id == Enrollment.student_id)
         .join(Teacher, Teacher.id == Enrollment.teacher_id)
@@ -40,7 +46,9 @@ async def debtors(db: AsyncSession, org_id: int, until: date) -> list[dict]:
         )
     )).all()
     found: dict[int, dict] = {}
-    for student_id, name, phone, tutor, due, amount, already in rows:
+    for student_id, name, phone, tutor, due, amount, already, year, month in rows:
+        if covered_until and covered_date(year, month, due) > covered_until:
+            continue
         owed = float(amount) - float(already)
         if owed <= 0.005:
             continue
@@ -97,19 +105,26 @@ async def build(db: AsyncSession, org_id: int, year: AcademicYear) -> dict:
     async def total(query) -> float:
         return float((await db.execute(query)).scalar_one() or 0)
 
-    charged = await total(
-        select(func.sum(BillingPeriod.final_amount))
+    belongs = (BillingPeriod.period_year, BillingPeriod.period_month, BillingPeriod.due_date)
+    charges = (await db.execute(
+        select(*belongs, BillingPeriod.final_amount)
         .join(Enrollment, Enrollment.id == BillingPeriod.enrollment_id)
         .join(Teacher, Teacher.id == Enrollment.teacher_id)
-        .where(Teacher.organization_id == org_id, BillingPeriod.status != BillingPeriodStatus.WAIVED,
-               BillingPeriod.due_date >= start, BillingPeriod.due_date <= end)
-    )
-    collected = await total(
-        select(func.sum(Payment.amount))
+        .where(Teacher.organization_id == org_id, BillingPeriod.status != BillingPeriodStatus.WAIVED)
+    )).all()
+    charged = sum(float(amount) for y, m, due, amount in charges if start <= covered_date(y, m, due) <= end)
+    # Lo cobrado va a la gestión de lo que se cobra, aunque se haya pagado antes o después
+    payments = (await db.execute(
+        select(*belongs, Payment.payment_date, Payment.amount)
+        .select_from(Payment)
         .join(Enrollment, Enrollment.id == Payment.enrollment_id)
         .join(Teacher, Teacher.id == Enrollment.teacher_id)
-        .where(Teacher.organization_id == org_id, Payment.voided_at.is_(None),
-               Payment.payment_date >= start, Payment.payment_date <= end)
+        .outerjoin(BillingPeriod, BillingPeriod.id == Payment.billing_period_id)
+        .where(Teacher.organization_id == org_id, Payment.voided_at.is_(None))
+    )).all()
+    collected = sum(
+        float(amount) for y, m, due, paid_on, amount in payments
+        if start <= (covered_date(y, m, due) if due else paid_on) <= end
     )
     expenses = await total(
         select(func.sum(Expense.amount)).where(
@@ -151,7 +166,7 @@ async def build(db: AsyncSession, org_id: int, year: AcademicYear) -> dict:
             "payroll": round(payroll, 2), "balance": round(collected - expenses - payroll, 2),
         },
         "pending": {
-            "debtors": await debtors(db, org_id, min(end, today)),
+            "debtors": await debtors(db, org_id, min(end, today), covered_until=end),
             "unpaid_staff": unpaid_staff,
             "credits": [{"name": n, "credits": c} for n, c in sorted(credits.items())],
         },

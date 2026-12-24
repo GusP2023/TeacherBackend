@@ -51,6 +51,8 @@ class CreditTransactionSource(str, enum.Enum):
     RECOVERY_CLASS = "recovery_class"
     RECOVERY_CLASS_DELETED = "recovery_class_deleted"
     MANUAL_ADJUSTMENT = "manual_adjustment"
+    CLASE_SUELTA_PAYMENT = "clase_suelta_payment"
+    CLASE_SUELTA_PAYMENT_REVERTED = "clase_suelta_payment_reverted"
 
 
 class CreditTransactionReferenceType(str, enum.Enum):
@@ -62,6 +64,7 @@ class CreditTransactionReferenceType(str, enum.Enum):
     """
     ATTENDANCE = "attendance"
     CLASS = "class"
+    BILLING_PERIOD = "billing_period"
 
 
 class CreditTransaction(Base, TimestampMixin):
