@@ -25,6 +25,7 @@ class InstitutionProfile(BaseModel):
     offers_single_classes: bool = True
     max_schedules: int = 2
     palette: str = "oro"
+    work_days: list[str] = []
     configured: bool = False
 
 
@@ -43,6 +44,10 @@ class InstitutionProfileUpdate(BaseModel):
     charges_enrollment_fee: bool | None = None
     offers_single_classes: bool | None = None
     max_schedules: int | None = Field(None, ge=1, le=7)
+    # Días en que atiende
+    work_days: list[Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]] | None = Field(
+        None, min_length=1
+    )
     # Paleta de colores de la escuela
     palette: Literal["oro", "azul"] | None = None
     # Materias con duración distinta a la de la escuela; reemplaza la lista completa

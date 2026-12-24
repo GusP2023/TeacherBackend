@@ -424,6 +424,7 @@ async def validate_slot_availability(
     time: str,
     format: ClassFormat,
     duration: int = 45,
+    exclude_schedule_id: int | None = None,
 ) -> dict:
     from datetime import datetime, timedelta
 
@@ -454,7 +455,8 @@ async def validate_slot_availability(
             )
         )
     )
-    all_day_schedules = result.scalars().all()
+    # El horario que se está cambiando no choca consigo mismo
+    all_day_schedules = [s for s in result.scalars().all() if s.id != exclude_schedule_id]
 
     overlapping = []
     for s in all_day_schedules:

@@ -4959,11 +4959,13 @@ async def teacher_week(
         )
     )).all()
     value = lambda item: getattr(item, "value", item)
+    blocks = [(value(day), f"{start:%H:%M}", f"{end:%H:%M}") for day, start, end in availability]
+    from_institution = not blocks  # sin disponibilidad propia: vale el horario de atención
+    if from_institution:
+        blocks = institution.opening_blocks(await institution.get_profile(db, current_teacher.organization_id))
     return {
-        "availability": [
-            {"day": value(day), "time_start": f"{start:%H:%M}", "time_end": f"{end:%H:%M}"}
-            for day, start, end in availability
-        ],
+        "from_institution": from_institution,
+        "availability": [{"day": day, "time_start": start, "time_end": end} for day, start, end in blocks],
         # Los alumnos de un grupo comparten la misma hora: se muestra una sola vez
         "busy": [
             {"day": day, "time": at, "duration": minutes, "format": kind}

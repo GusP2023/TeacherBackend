@@ -15,6 +15,8 @@ from app.models.organization import Organization
 MUSIC = "music"
 DEFAULT_MAX_SCHEDULES = 2
 PALETTES = ("oro", "azul")
+WEEK = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+DEFAULT_WORK_DAYS = WEEK[:6]
 
 
 def _template(label, subjects, levels, duration, start, end, break_start=None, break_end=None, name="",
@@ -84,6 +86,7 @@ def resolve(stored: dict | None) -> dict:
         "offers_single_classes": stored.get("offers_single_classes", True),
         "max_schedules": int(stored.get("max_schedules") or DEFAULT_MAX_SCHEDULES),
         "palette": stored.get("palette") if stored.get("palette") in PALETTES else "oro",
+        "work_days": [d for d in WEEK if d in (stored.get("work_days") or DEFAULT_WORK_DAYS)],
         "configured": "institution_type" in stored,
     }
 
@@ -91,6 +94,14 @@ def resolve(stored: dict | None) -> dict:
 async def get_profile(db: AsyncSession, organization_id: int | None) -> dict:
     org = await db.get(Organization, organization_id) if organization_id is not None else None
     return resolve(org.profile if org else None)
+
+
+def opening_blocks(profile: dict) -> list[tuple[str, str, str]]:
+    """(día, desde, hasta) en que atiende la institución, sin la pausa."""
+    hours = [(profile["day_start"], profile["day_end"])]
+    if profile["break_start"] and profile["break_end"]:
+        hours = [(profile["day_start"], profile["break_start"]), (profile["break_end"], profile["day_end"])]
+    return [(day, start, end) for day in profile["work_days"] for start, end in hours if start < end]
 
 
 def duration_for(profile: dict, instrument_id: int | None) -> int:
