@@ -66,6 +66,12 @@ class TeacherAvailability(Base, TimestampMixin):
         comment="Hora de fin del bloque de disponibilidad"
     )
     
+    branch_id: Mapped[int | None] = mapped_column(
+        ForeignKey("branches.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Sucursal donde atiende en este bloque; NULL = cualquiera"
+    )
+
     active: Mapped[bool] = mapped_column(
         Boolean,
         default=True,

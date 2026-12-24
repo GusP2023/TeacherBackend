@@ -2719,6 +2719,19 @@ class BranchHourItem(BaseModel):
     afternoon_close: time_type | None = None
     is_closed: bool = False
 
+    @model_validator(mode='after')
+    def validate_turns(self):
+        if self.is_closed:
+            return self
+        for opens, closes in ((self.morning_open, self.morning_close), (self.afternoon_open, self.afternoon_close)):
+            if (opens is None) != (closes is None):
+                raise ValueError("Cada turno necesita hora de apertura y de cierre.")
+            if opens and opens >= closes:
+                raise ValueError("La apertura debe ser anterior al cierre.")
+        if self.morning_close and self.afternoon_open and self.morning_close > self.afternoon_open:
+            raise ValueError("El turno de la tarde no puede empezar antes de que cierre el de la mañana.")
+        return self
+
 class BranchHourResponse(BranchHourItem):
     id: int
     branch_id: int
@@ -2912,6 +2925,8 @@ async def upsert_branch_hours(
         for item in data
     ]
     db.add_all(new_hours)
+    await db.flush()
+    await institution.apply_branch_hours(db, current_teacher.organization_id)
     await db.commit()
 
     result = await db.execute(
@@ -4578,6 +4593,7 @@ class AvailabilityCreate(BaseModel):
     day: str = Field(..., pattern="^(monday|tuesday|wednesday|thursday|friday|saturday|sunday)$")
     time_start: time_module
     time_end: time_module
+    branch_id: int | None = None
 
     @model_validator(mode='after')
     def validate_range(self):
@@ -4591,6 +4607,7 @@ class AvailabilityUpdate(BaseModel):
     time_start: time_module | None = None
     time_end: time_module | None = None
     active: bool | None = None
+    branch_id: int | None = None
 
     @model_validator(mode='after')
     def validate_range(self):
@@ -4608,10 +4625,19 @@ class AvailabilityResponse(BaseModel):
     time_start: time_module
     time_end: time_module
     active: bool
+    branch_id: int | None = None
     created_at: datetime_type
     updated_at: datetime_type
 
     model_config = ConfigDict(from_attributes=True)
+
+
+async def _ensure_own_branch(db: AsyncSession, branch_id: int | None, organization_id: int) -> None:
+    if branch_id is None:
+        return
+    branch = await db.get(Branch, branch_id)
+    if not branch or branch.organization_id != organization_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sucursal no encontrada.")
 
 
 # Función auxiliar para verificar que un teacher pertenece a la organización
@@ -4735,8 +4761,11 @@ async def create_teacher_availability(
             detail="Ya existe un bloque de disponibilidad en ese día que se solapa con el horario indicado."
         )
 
+    await _ensure_own_branch(db, data.branch_id, current_teacher.organization_id)
+
     availability = TeacherAvailability(
         teacher_id=teacher_id,
+        branch_id=data.branch_id,
         day=data.day,
         time_start=data.time_start,
         time_end=data.time_end,
@@ -4811,6 +4840,8 @@ async def update_teacher_availability(
                 status_code=status.HTTP_409_CONFLICT,
                 detail="Ya existe un bloque de disponibilidad en ese día que se solapa con el horario indicado."
             )
+
+    await _ensure_own_branch(db, data.branch_id, current_teacher.organization_id)
 
     # Aplicar cambios
     for field, value in data.model_dump(exclude_unset=True).items():
@@ -4938,14 +4969,17 @@ async def list_availability(
 @router.get("/teachers/{teacher_id}/week", summary="Semana de un profesor: disponibilidad y horas ocupadas")
 async def teacher_week(
     teacher_id: int,
+    branch_id: int | None = None,
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(require_panel_member),
 ):
     teacher = await db.get(Teacher, teacher_id)
     if not teacher or teacher.organization_id != current_teacher.organization_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profesor no encontrado.")
+    await _ensure_own_branch(db, branch_id, current_teacher.organization_id)
     availability = (await db.execute(
-        select(TeacherAvailability.day, TeacherAvailability.time_start, TeacherAvailability.time_end)
+        select(TeacherAvailability.day, TeacherAvailability.time_start, TeacherAvailability.time_end,
+               TeacherAvailability.branch_id)
         .where(TeacherAvailability.teacher_id == teacher_id, TeacherAvailability.active == True)
     )).all()
     busy = (await db.execute(
@@ -4959,9 +4993,15 @@ async def teacher_week(
         )
     )).all()
     value = lambda item: getattr(item, "value", item)
-    blocks = [(value(day), f"{start:%H:%M}", f"{end:%H:%M}") for day, start, end in availability]
-    from_institution = not blocks  # sin disponibilidad propia: vale el horario de atención
-    if from_institution:
+    blocks = [(value(day), f"{start:%H:%M}", f"{end:%H:%M}") for day, start, end, branch in availability
+              if branch_id is None or branch in (None, branch_id)]
+    from_institution = not availability  # sin disponibilidad propia: vale el horario de atención
+    if branch_id is not None:
+        hours = (await db.execute(select(BranchHours).where(BranchHours.branch_id == branch_id))).scalars().all()
+        opening = (institution.branch_blocks(hours) if hours else institution.opening_blocks(
+            await institution.get_profile(db, current_teacher.organization_id)))
+        blocks = opening if from_institution else institution.intersect_blocks(blocks, opening)
+    elif from_institution:
         blocks = institution.opening_blocks(await institution.get_profile(db, current_teacher.organization_id))
     return {
         "from_institution": from_institution,

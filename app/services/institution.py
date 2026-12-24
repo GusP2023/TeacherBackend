@@ -104,6 +104,83 @@ def opening_blocks(profile: dict) -> list[tuple[str, str, str]]:
     return [(day, start, end) for day in profile["work_days"] for start, end in hours if start < end]
 
 
+def branch_blocks(hours) -> list[tuple[str, str, str]]:
+    """(día, desde, hasta) en que abre una sucursal, a partir de sus filas de branch_hours."""
+    blocks = []
+    for row in sorted(hours, key=lambda r: WEEK.index(r.day_of_week)):
+        if row.is_closed:
+            continue
+        for start, end in ((row.morning_open, row.morning_close), (row.afternoon_open, row.afternoon_close)):
+            if start and end and start < end:
+                blocks.append((row.day_of_week, f"{start:%H:%M}", f"{end:%H:%M}"))
+    return blocks
+
+
+def intersect_blocks(available, opening) -> list[tuple[str, str, str]]:
+    """Lo disponible del profesor que cae dentro del horario en que la sucursal está abierta."""
+    result = []
+    for day, start, end in available:
+        for open_day, opens, closes in opening:
+            if day == open_day and max(start, opens) < min(end, closes):
+                result.append((day, max(start, opens), min(end, closes)))
+    return sorted(result, key=lambda b: (WEEK.index(b[0]), b[1]))
+
+
+def general_hours(blocks) -> dict:
+    """Horario general de la escuela a partir de lo que abren sus sucursales."""
+    merged: list[list[str]] = []
+    for start, end in sorted((start, end) for _, start, end in blocks):
+        if merged and start <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], end)
+        else:
+            merged.append([start, end])
+    # Solo hay pausa si a esa hora no atiende ninguna sucursal ningún día
+    pause = (merged[0][1], merged[1][0]) if len(merged) == 2 else (None, None)
+    return {
+        "work_days": [d for d in WEEK if any(b[0] == d for b in blocks)],
+        "day_start": merged[0][0], "day_end": merged[-1][1],
+        "break_start": pause[0], "break_end": pause[1],
+    }
+
+
+async def apply_branch_hours(db: AsyncSession, organization_id: int) -> None:
+    """
+    Las sucursales son la fuente de los horarios. A las que no tengan se les copia el general,
+    y el general (que usa el calendario del móvil) se recalcula desde ellas. No hace commit.
+    """
+    from datetime import time
+
+    from app.models.branch import Branch
+    from app.models.branch_hours import BranchHours
+
+    org = await db.get(Organization, organization_id)
+    branch_ids = (await db.execute(
+        select(Branch.id).where(Branch.organization_id == organization_id, Branch.active == True)  # noqa: E712
+    )).scalars().all()
+    rows = (await db.execute(select(BranchHours).where(BranchHours.branch_id.in_(branch_ids)))).scalars().all()
+
+    missing = [b for b in branch_ids if not any(r.branch_id == b for r in rows)]
+    if missing:
+        previous: dict[str, list] = {}
+        for day, start, end in opening_blocks(resolve(org.profile)):
+            previous.setdefault(day, []).append((time.fromisoformat(start), time.fromisoformat(end)))
+        for branch_id in missing:
+            for day in WEEK:
+                turns = previous.get(day, [])
+                # Un solo turno que empieza después del mediodía va en la tarde
+                if len(turns) == 1 and turns[0][0].hour >= 12:
+                    turns = [(None, None), turns[0]]
+                (mo, mc), (ao, ac) = (turns + [(None, None), (None, None)])[:2]
+                row = BranchHours(branch_id=branch_id, day_of_week=day, morning_open=mo, morning_close=mc,
+                                  afternoon_open=ao, afternoon_close=ac, is_closed=day not in previous)
+                db.add(row)
+                rows = [*rows, row]
+
+    blocks = [block for b in branch_ids for block in branch_blocks([r for r in rows if r.branch_id == b])]
+    if blocks:
+        org.profile = {**(org.profile or {}), **general_hours(blocks)}
+
+
 def duration_for(profile: dict, instrument_id: int | None) -> int:
     """Minutos de una clase de esa materia."""
     return int(profile["subject_durations"].get(str(instrument_id)) or profile["class_duration"])
