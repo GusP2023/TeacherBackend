@@ -357,24 +357,52 @@ async def dated_conflicts(
 
 
 def busy_message(conflicts: list[dict]) -> str:
+    """Aviso, no bloqueo: un profesor puede salir un momento de su clase a un ensayo."""
     shown = "; ".join(
         f"{c['date']:%d/%m} {_hours(c['time'], c['duration'])} ({c['label']})" for c in conflicts[:3]
     )
     more = f" y {len(conflicts) - 3} más" if len(conflicts) > 3 else ""
-    return (f"El profesor no puede estar en dos lugares a la vez: ya está ocupado el {shown}{more}. "
-            "Movelo o cancelalo primero, o elegí otra hora.")
+    return f"Aviso: el profesor también tiene algo el {shown}{more}. Se puede guardar igual."
 
 
-async def _ensure_no_dated_conflict(db: AsyncSession, teacher_id, day, start, duration, from_date, enrollment_id=None,
-                                    exclude_schedule_id=None, exclude_enrollment_id=None) -> None:
-    enrollment_obj = await db.get(Enrollment, enrollment_id) if enrollment_id else None
-    conflicts = await dated_conflicts(
-        db, teacher_id, day, start, duration, max(from_date or date.today(), date.today()),
-        exclude_enrollment_id=exclude_enrollment_id, exclude_schedule_id=exclude_schedule_id,
-        group=enrollment_obj is not None and enrollment_obj.format == ClassFormat.GROUP,
+async def ensure_slot_free(db: AsyncSession, teacher_id: int, day, start, duration: int, enrollment_id: int,
+                           exclude_schedule_id: int | None = None) -> None:
+    """Dos horarios fijos no pueden pisarse: ni del profesor ni del alumno."""
+    if isinstance(start, str):
+        start = datetime_time.fromisoformat(start)
+    other = await check_schedule_conflict(
+        db, teacher_id=teacher_id, day=day, time=start, duration=duration,
+        exclude_schedule_id=exclude_schedule_id, enrollment_id=enrollment_id,
     )
-    if conflicts:
-        raise ValueError(busy_message(conflicts))
+    if other:
+        raise ValueError(
+            f"Conflicto de horario: el profesor no puede estar en dos lugares a la vez, "
+            f"ya tiene un horario {_hours(other.time, other.duration)} ese día."
+        )
+
+    enrollment_obj = await db.get(Enrollment, enrollment_id)
+    if enrollment_obj is None:
+        return
+    query = (
+        select(Schedule)
+        .join(Enrollment, Schedule.enrollment_id == Enrollment.id)
+        .where(
+            Enrollment.student_id == enrollment_obj.student_id,
+            Enrollment.status == EnrollmentStatus.ACTIVE,
+            Schedule.day == day,
+            Schedule.active == True,  # noqa: E712
+            or_(Schedule.valid_until.is_(None), Schedule.valid_until >= date.today()),
+        )
+    )
+    if exclude_schedule_id is not None:
+        query = query.where(Schedule.id != exclude_schedule_id)
+    begin = _minutes(start)
+    for mine in (await db.execute(query)).scalars().all():
+        if _minutes(mine.time) < begin + duration and begin < _minutes(mine.time) + mine.duration:
+            raise ValueError(
+                f"Conflicto de horario: el alumno no puede estar en dos clases a la vez, "
+                f"ya tiene clase {_hours(mine.time, mine.duration)} ese día."
+            )
 
 
 async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
@@ -397,32 +425,9 @@ async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
     Raises:
         ValueError: Si hay conflicto de horarios
     """
-    # Verificar conflicto de horarios
-    conflict = await check_schedule_conflict(
-        db,
-        teacher_id=schedule_data.teacher_id,
-        day=schedule_data.day,
-        time=schedule_data.time,
-        duration=schedule_data.duration,
-        enrollment_id=schedule_data.enrollment_id
-    )
-
-    if conflict:
-        from datetime import datetime, timedelta
-        conflict_end_time = datetime.combine(
-            datetime.today(),
-            conflict.time
-        ) + timedelta(minutes=conflict.duration)
-
-        raise ValueError(
-            f"Conflicto de horario: Ya existe una clase el {conflict.day} "
-            f"de {conflict.time.strftime('%H:%M')} a {conflict_end_time.strftime('%H:%M')} "
-            f"(Inscripción ID: {conflict.enrollment_id})"
-        )
-
-    await _ensure_no_dated_conflict(
+    await ensure_slot_free(
         db, schedule_data.teacher_id, schedule_data.day, schedule_data.time, schedule_data.duration,
-        schedule_data.valid_from, enrollment_id=schedule_data.enrollment_id,
+        schedule_data.enrollment_id,
     )
 
     schedule = Schedule(**schedule_data.model_dump())
@@ -500,34 +505,10 @@ async def update(
         new_time = update_data.get('time', schedule_obj.time)
         new_duration = update_data.get('duration', schedule_obj.duration)
 
-        conflict = await check_schedule_conflict(
-            db,
-            teacher_id=schedule_obj.teacher_id,
-            day=new_day,
-            time=new_time,
-            duration=new_duration,
+        await ensure_slot_free(
+            db, schedule_obj.teacher_id, new_day, new_time, new_duration, schedule_obj.enrollment_id,
             exclude_schedule_id=schedule_id,
-            enrollment_id=schedule_obj.enrollment_id
         )
-
-        if conflict:
-            from datetime import datetime, timedelta
-            conflict_end_time = datetime.combine(
-                datetime.today(),
-                conflict.time
-            ) + timedelta(minutes=conflict.duration)
-
-            raise ValueError(
-                f"Conflicto de horario: Ya existe una clase el {conflict.day} "
-                f"de {conflict.time.strftime('%H:%M')} a {conflict_end_time.strftime('%H:%M')} "
-                f"(Inscripción ID: {conflict.enrollment_id})"
-            )
-
-        if (new_day, new_time, new_duration) != (schedule_obj.day, schedule_obj.time, schedule_obj.duration):
-            await _ensure_no_dated_conflict(
-                db, schedule_obj.teacher_id, new_day, new_time, new_duration, schedule_obj.valid_from,
-                enrollment_id=schedule_obj.enrollment_id, exclude_schedule_id=schedule_id,
-            )
 
     room_changed = 'room_id' in update_data and update_data.get('room_id') != schedule_obj.room_id
 
@@ -605,16 +586,6 @@ async def validate_slot_availability(
         db, teacher_id, day, time_obj, duration, date.today(),
         exclude_schedule_id=exclude_schedule_id, group=format == ClassFormat.GROUP,
     )
-    if dated and not overlapping:
-        return {
-            "available": False,
-            "message": busy_message(dated),
-            "current_students": 0,
-            "max_students": settings.MAX_GROUP_CLASS_SIZE if format == ClassFormat.GROUP else 1,
-            "existing_format": None,
-            "conflict": True,
-        }
-
     if not overlapping:
         max_capacity = settings.MAX_GROUP_CLASS_SIZE if format == ClassFormat.GROUP else 1
         return {
@@ -623,7 +594,8 @@ async def validate_slot_availability(
             "current_students": 0,
             "max_students": max_capacity,
             "existing_format": None,
-            "conflict": False
+            "conflict": False,
+            "warning": busy_message(dated) if dated else None,
         }
 
     exact_matches = [s for s in overlapping if s.time == time_obj and s.duration == duration]
@@ -984,11 +956,24 @@ async def check_schedule_availability_dates(
     exclude_enrollment_id: int | None = None,
     duration: int = 45,
 ) -> list[dict]:
-    """Lo que ocupa ese turno desde una fecha. Ver dated_conflicts."""
-    return await dated_conflicts(
-        db, teacher_id, day, time_str, duration, from_date, to_date,
-        exclude_enrollment_id=exclude_enrollment_id,
+    """Lo que impide reactivar un horario: otro horario fijo que se pisa. Lo puntual solo avisa."""
+    start = datetime_time.fromisoformat(time_str) if isinstance(time_str, str) else time_str
+    other = await check_schedule_conflict(
+        db, teacher_id=teacher_id, day=day, time=start, duration=duration, enrollment_id=exclude_enrollment_id,
     )
+    if other is None or other.enrollment_id == exclude_enrollment_id:
+        return []
+    student = (await db.execute(
+        select(Student).join(Enrollment, Enrollment.student_id == Student.id)
+        .where(Enrollment.id == other.enrollment_id)
+    )).scalars().first()
+    day_num = DAY_TO_NUM.get(str(getattr(day, "value", day)).lower(), 0)
+    first = from_date + timedelta(days=(day_num - from_date.isoweekday() % 7) % 7)
+    return [{
+        "date": first, "type": "regular",
+        "student_id": student.id if student else 0,
+        "student_name": student.name if student else "otro alumno",
+    }]
 
 
 async def reactivate_schedule(
@@ -1024,18 +1009,9 @@ async def reactivate_schedule(
     if old_schedule.active:
         raise ValueError("El horario ya está activo. Usa 'Cambiar horario' en su lugar.")
 
-    other = await check_schedule_conflict(
-        db, teacher_id=old_schedule.teacher_id, day=old_schedule.day, time=old_schedule.time,
-        duration=old_schedule.duration, exclude_schedule_id=schedule_id, enrollment_id=old_schedule.enrollment_id,
-    )
-    if other:
-        raise ValueError(
-            f"El profesor no puede estar en dos lugares a la vez: ya tiene un horario "
-            f"{_hours(other.time, other.duration)} ese día."
-        )
-    await _ensure_no_dated_conflict(
-        db, old_schedule.teacher_id, old_schedule.day, old_schedule.time, old_schedule.duration, valid_from,
-        enrollment_id=old_schedule.enrollment_id, exclude_enrollment_id=old_schedule.enrollment_id,
+    await ensure_slot_free(
+        db, old_schedule.teacher_id, old_schedule.day, old_schedule.time, old_schedule.duration,
+        old_schedule.enrollment_id, exclude_schedule_id=schedule_id,
     )
 
     new_schedule = Schedule(
@@ -1207,19 +1183,9 @@ async def change_schedule(
             f"Mueve o cancela las recuperaciones primero."
         )
 
-    # El turno nuevo no puede pisarse con otro horario, clase, pedido ni evento del profesor
-    other = await check_schedule_conflict(
-        db, teacher_id=old_schedule.teacher_id, day=new_day, time=new_time, duration=old_schedule.duration,
-        exclude_schedule_id=schedule_id, enrollment_id=enrollment_id,
-    )
-    if other:
-        raise ValueError(
-            f"El profesor no puede estar en dos lugares a la vez: ya tiene un horario "
-            f"{_hours(other.time, other.duration)} ese día."
-        )
-    await _ensure_no_dated_conflict(
-        db, old_schedule.teacher_id, new_day, new_time, old_schedule.duration, change_from,
-        enrollment_id=enrollment_id, exclude_schedule_id=schedule_id,
+    await ensure_slot_free(
+        db, old_schedule.teacher_id, new_day, new_time, old_schedule.duration, enrollment_id,
+        exclude_schedule_id=schedule_id,
     )
 
     # Licencias automáticas de receso de hoy en adelante con crédito sin usar: se devuelven y el

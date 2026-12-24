@@ -179,6 +179,7 @@ async def validate_slot(
         else:
             room_id = None
     warnings = [
+        result.get("warning"),
         await institution.hours_warning(db, org_id, day, time, duration, branch_id),
         await institution.event_warning(db, org_id, day, time, duration, target_teacher_id, room_id),
     ]

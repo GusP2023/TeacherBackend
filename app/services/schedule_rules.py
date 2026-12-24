@@ -1,4 +1,7 @@
 """Reglas al agregar un horario a una inscripción."""
+from datetime import date
+from types import SimpleNamespace
+
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,3 +38,13 @@ async def ensure_can_add(db: AsyncSession, enrollment, data) -> None:
         raise HTTPException(status_code=404, detail="Sala no encontrada en tu organización.")
     if not room_periods.fits({i.id for i in room.instruments}, enrollment):
         raise HTTPException(status_code=409, detail=f"{room.name}: {room_periods.NOT_FOR_SUBJECT}.")
+    # La misma sala no se puede ocupar dos veces
+    start = max(data.valid_from, date.today())
+    item = SimpleNamespace(
+        id=None, day=data.day, time=data.time, duration=data.duration, valid_from=data.valid_from,
+        valid_until=data.valid_until, teacher_id=enrollment.teacher_id, enrollment=enrollment, format=None,
+    )
+    occupancy = await room_periods.Occupancy.load(db, org_id, start, None)
+    problem = occupancy.conflict(room.id, item, room_periods.occurrences(item, start, None))
+    if problem:
+        raise HTTPException(status_code=409, detail=f"{room.name}: {problem}.")

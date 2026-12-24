@@ -71,8 +71,10 @@ async def supersede_event_notices(db: AsyncSession, teacher_ids, title: str, old
 
 
 async def push(teacher_ids: list[int]) -> None:
-    """Después del commit: despierta las apps conectadas para que lean sus avisos."""
+    """Después del commit: despierta las apps conectadas y manda el push a los teléfonos."""
     from app.api.v1.websocket import notify_data_change
+    from app.services import push_notifications
 
     for teacher_id in teacher_ids:
         await notify_data_change(teacher_id, "notice", "create")
+    push_notifications.schedule(teacher_ids)

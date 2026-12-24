@@ -259,4 +259,6 @@ def event_for_teacher(event: Event, teacher_id: int) -> dict:
         "duration": event.duration,
         "room_name": event.room.name if event.room else None,
         "role": role,
+        "students": sorted(student.name for student in getattr(event, "students", None) or []),
+        "guest_name": getattr(event, "guest_name", None),
     }

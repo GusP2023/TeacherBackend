@@ -3796,6 +3796,7 @@ async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | Non
         return room.name if room else "La sala"
 
     found: dict[str, str] = {}  # mensaje -> tipo, sin repetidos
+    allowed: set[str] = set()   # avisan pero dejan guardar
 
     events = await db.execute(
         select(Event).options(selectinload(Event.room))
@@ -3838,11 +3839,13 @@ async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | Non
             found[f"{room_of(source)} ya está ocupada {hours} por la clase de {who} "
                   f"(con {cls.teacher.name})."] = "room"
         if cls.teacher_id in teacher_ids:
-            found[f"{cls.teacher.name} no puede estar en dos lugares a la vez: {hours} tiene clase con "
-                  f"{who}{place(source)}."] = "teacher"
+            # Puede salir un momento de su clase (ej. ver un ensayo): se avisa, no se bloquea
+            message = f"{cls.teacher.name} también tiene clase {hours} con {who}{place(source)}. Se puede guardar igual."
+            found[message] = "teacher"
+            allowed.add(message)
         if student and student.id in student_ids:
             found[f"{student.name} ya tiene clase {hours} con {cls.teacher.name}{place(source)}."] = "student"
-    return [{"kind": kind, "message": message} for message, kind in found.items()]
+    return [{"kind": kind, "message": message, "blocking": message not in allowed} for message, kind in found.items()]
 
 
 async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = None) -> list[str]:
@@ -3850,9 +3853,27 @@ async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = Non
 
 
 async def _ensure_no_event_clash(db: AsyncSession, event: Event, exclude_id: int | None = None) -> None:
-    conflicts = await _event_conflicts(db, event, exclude_id)
+    conflicts = [c["message"] for c in await _event_conflict_details(db, event, exclude_id) if c["blocking"]]
     if conflicts:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=" ".join(conflicts))
+
+
+async def _ensure_room_free_for_class(db: AsyncSession, class_obj: Class, organization_id: int) -> None:
+    """La misma sala no se ocupa dos veces. Los alumnos de una clase grupal la comparten."""
+    draft = SimpleNamespace(
+        organization_id=organization_id, date=class_obj.date, time_start=class_obj.time,
+        duration=class_obj.duration, room_id=class_obj.room_id, teachers=[], students=[],
+    )
+    room = await db.get(Room, class_obj.room_id)
+    occupancy = await room_periods.Occupancy.load(db, organization_id, class_obj.date, class_obj.date)
+    problem = occupancy.conflict(class_obj.room_id, class_obj, [class_obj.date], ignore_schedules={class_obj.schedule_id}
+                                 if class_obj.schedule_id else (), ignore_classes={class_obj.id})
+    events = [c["message"] for c in await _event_conflict_details(db, draft)
+              if c["kind"] == "room" and "evento" in c["message"]]
+    if problem or events:
+        name = room.name if room else "La sala"
+        detail = f"{name}: {problem}." if problem else " ".join(events)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 
 class EventCheck(BaseModel):
@@ -4468,6 +4489,8 @@ async def admin_update_class(
     before = placed()
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(class_obj, field, value)
+    if placed()[:4] != before[:4] and class_obj.room_id is not None and class_obj.status == ClassStatus.SCHEDULED:
+        await _ensure_room_free_for_class(db, class_obj, current_teacher.organization_id)
     targets = [] if placed() == before else recovery.add_notice(
         db, [class_obj.teacher_id], current_teacher.id, "Cambió una clase",
         f"{_class_student(class_obj)}: era el {recovery.when(before[0], before[1])}, "

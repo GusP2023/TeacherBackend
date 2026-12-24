@@ -67,6 +67,7 @@ from .room import Room
 from .room_period import RoomOutage, RoomPeriod
 from .event import Event, EVENT_TYPES
 from .recovery import RecoveryRequest, TeacherNotice
+from .push_token import PushToken
 
 from .class_model import (
     Class,

@@ -1,11 +1,17 @@
 """El profesor no puede estar en dos lugares: los horarios fijos se comparan por rango, no por hora de inicio."""
 import unittest
 from datetime import date, time, timedelta
+from types import SimpleNamespace
+
+from fastapi import HTTPException
 
 import test_academic_calendar as base  # reutiliza la base SQLite
 
+from app.api.v1 import admin as A
+from app.api.v1 import notifications as N
 from app.crud import schedule as S
-from app.models import Class, DayOfWeek, Event, RecoveryRequest
+from app.models import Branch, Room, Class, DayOfWeek, Event, RecoveryRequest, Teacher
+from app.services import push_notifications, recovery
 
 TUESDAY = base.MONDAY + timedelta(days=1)
 
@@ -50,9 +56,67 @@ class TeacherBusyTests(base.CalendarTests):
         self.assertTrue(other.active)
 
 
+class NewRulesTests(base.CalendarTests):
+    """Bloquea lo que se repite cada semana; lo puntual solo avisa."""
+
+    async def test_one_off_things_only_warn(self) -> None:
+        self._save(Class(teacher_id=self.teacher.id, enrollment_id=self.enrollment.id, date=TUESDAY,
+                         time=time(16, 0), duration=45, type="recovery"))
+        await S.ensure_slot_free(self.db, self.teacher.id, "tuesday", time(16, 0), 45, self.enrollment.id)
+
+    async def test_student_cannot_be_in_two_classes(self) -> None:
+        other = self._save(Teacher(name="Otra", email="o@x.com", password_hash="x", role="teacher",
+                                   organization_id=self.org.id))
+        with self.assertRaises(ValueError) as ctx:
+            # el alumno ya tiene los lunes 15:00 con su profesor
+            await S.ensure_slot_free(self.db, other.id, "monday", time(15, 15), 45, self.enrollment.id)
+        self.assertIn("alumno", str(ctx.exception))
+
+    async def test_event_over_own_class_warns_and_saves(self) -> None:
+        self._save(Class(teacher_id=self.teacher.id, enrollment_id=self.enrollment.id, date=TUESDAY,
+                         time=time(16, 45), duration=45))
+        draft = SimpleNamespace(organization_id=self.org.id, date=TUESDAY, time_start=time(17, 0), duration=25,
+                                room_id=None, teachers=[self.teacher], students=[])
+        found = await A._event_conflict_details(self.db, draft)
+        self.assertEqual([(c["kind"], c["blocking"]) for c in found], [("teacher", False)])
+        await A._ensure_no_event_clash(self.db, draft)
+
+
+class RoomTwiceTests(base.CalendarTests):
+    async def test_moving_a_class_into_a_busy_room_is_rejected(self) -> None:
+        branch = self._save(Branch(organization_id=self.org.id, name="Central"))
+        room = self._save(Room(organization_id=self.org.id, branch_id=branch.id, name="Sala 2"))
+        self._save(Class(teacher_id=self.teacher.id, enrollment_id=self.enrollment.id, date=TUESDAY,
+                         time=time(16, 0), duration=45, room_id=room.id))
+        moved = self._save(Class(teacher_id=self.teacher.id, enrollment_id=self.enrollment.id, date=TUESDAY,
+                                 time=time(18, 0), duration=45, room_id=room.id))
+        moved.time = time(16, 30)
+        with self.assertRaises(HTTPException) as ctx:
+            await A._ensure_room_free_for_class(self.db, moved, self.org.id)
+        self.assertIn("Sala 2", ctx.exception.detail)
+        moved.time = time(16, 45)
+        await A._ensure_room_free_for_class(self.db, moved, self.org.id)
+
+
+class PushTests(base.CalendarTests):
+    async def test_latest_unread_notice_goes_to_each_phone(self) -> None:
+        for token in ("ExponentPushToken[a]", "ExponentPushToken[b]"):
+            await N.register_device(N.Device(token=token), db=self.db, current_teacher=self.teacher)
+        recovery.add_notice(self.db, [self.teacher.id], None, "Viejo", "x")
+        recovery.add_notice(self.db, [self.teacher.id], None, "Recuperación aprobada", "Ana: 05/03.")
+        await self.db.commit()
+        messages = await push_notifications.build_messages(self.db, [self.teacher.id])
+        self.assertEqual({m["title"] for m in messages}, {"Recuperación aprobada"})
+        self.assertEqual(len(messages), 2)
+
+        await N.unregister_device("ExponentPushToken[a]", db=self.db, current_teacher=self.teacher)
+        self.assertEqual(len(await push_notifications.build_messages(self.db, [self.teacher.id])), 1)
+
+
 # Las pruebas heredadas ya corren en su propio archivo
 for _name in [n for n in vars(base.CalendarTests) if n.startswith("test_")]:
-    setattr(TeacherBusyTests, _name, None)
+    for _case in (TeacherBusyTests, NewRulesTests, RoomTwiceTests, PushTests):
+        setattr(_case, _name, None)
 
 
 if __name__ == "__main__":
