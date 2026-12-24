@@ -3769,16 +3769,16 @@ def _event_slot(event: Event) -> tuple:
             {t.id for t in event.teachers}, {s.id for s in event.students})
 
 
-def _occupied(room: bool, teachers: list[str], students: list[str]) -> str:
-    """Qué comparte con el evento; vacío si no comparte nada."""
-    parts = ["la sala"] if room else []
-    parts += [f"al profesor {name}" for name in teachers]
-    parts += [f"al alumno {name}" for name in students]
-    return ", ".join(parts)
+def _hours(at, minutes: int) -> str:
+    end = at.hour * 60 + at.minute + minutes
+    return f"de {at:%H:%M} a {end // 60 % 24:02d}:{end % 60:02d}"
 
 
-async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = None) -> list[str]:
-    """Eventos y clases del mismo día y horario que comparten sala, profesores o alumnos."""
+async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | None = None) -> list[dict]:
+    """
+    Eventos y clases que se pisan con este y comparten sala, profesores o alumnos.
+    Cada choque dice de qué es (room, teacher, student) para mostrarlo junto a ese campo.
+    """
     start = event.time_start.hour * 60 + event.time_start.minute
     teacher_ids = {t.id for t in event.teachers}
     student_ids = {s.id for s in event.students}
@@ -3787,24 +3787,39 @@ async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = Non
         other_start = at.hour * 60 + at.minute
         return start < other_start + minutes and other_start < start + event.duration
 
-    conflicts: list[str] = []
+    def place(item) -> str:
+        room = getattr(item, "room", None)
+        return f" ({room.name})" if room else ""
+
+    def room_of(item) -> str:
+        room = getattr(item, "room", None)
+        return room.name if room else "La sala"
+
+    found: dict[str, str] = {}  # mensaje -> tipo, sin repetidos
+
     events = await db.execute(
-        select(Event).where(Event.organization_id == event.organization_id, Event.date == event.date)
+        select(Event).options(selectinload(Event.room))
+        .where(Event.organization_id == event.organization_id, Event.date == event.date)
     )
     for other in events.scalars().all():
         if other.id == exclude_id or not overlaps(other.time_start, other.duration):
             continue
-        busy = _occupied(
-            event.room_id is not None and other.room_id == event.room_id,
-            [t.name for t in other.teachers if t.id in teacher_ids],
-            [s.name for s in other.students if s.id in student_ids],
-        )
-        if busy:
-            conflicts.append(f"Choca con el evento «{other.title}» de las {other.time_start:%H:%M}: ocupa {busy}.")
+        hours = _hours(other.time_start, other.duration)
+        what = f"el evento «{other.title}»"
+        if event.room_id is not None and other.room_id == event.room_id:
+            found[f"{room_of(other)} ya está ocupada {hours} por {what}."] = "room"
+        for t in other.teachers:
+            if t.id in teacher_ids:
+                found[f"{t.name} no puede estar en dos lugares a la vez: {hours} ya está en "
+                      f"{what}{place(other)}."] = "teacher"
+        for s in other.students:
+            if s.id in student_ids:
+                found[f"{s.name} ya está {hours} en {what}{place(other)}."] = "student"
 
     classes = await db.execute(
         select(Class)
-        .options(selectinload(Class.teacher), selectinload(Class.enrollment).selectinload(Enrollment.student))
+        .options(selectinload(Class.teacher), selectinload(Class.schedule),
+                 selectinload(Class.enrollment).selectinload(Enrollment.student))
         .join(Teacher, Teacher.id == Class.teacher_id)
         .where(Teacher.organization_id == event.organization_id, Class.date == event.date,
                Class.status != ClassStatus.CANCELLED)
@@ -3813,16 +3828,25 @@ async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = Non
     for cls in classes.scalars().all():
         if not overlaps(cls.time, cls.duration):
             continue
+        hours = _hours(cls.time, cls.duration)
         student = cls.enrollment.student if cls.enrollment else None
-        busy = _occupied(
-            event.room_id is not None and cls.room_id == event.room_id,
-            [cls.teacher.name] if cls.teacher_id in teacher_ids else [],
-            [student.name] if student and student.id in student_ids else [],
-        )
-        if busy:
-            who = student.name if student else "otro alumno"
-            conflicts.append(f"Choca con la clase de {who} de las {cls.time:%H:%M}: ocupa {busy}.")
-    return list(dict.fromkeys(conflicts))
+        who = student.name if student else "otro alumno"
+        # La sala de una clase es la propia o, si no tiene, la de su horario
+        source = cls if cls.room_id else getattr(cls, "schedule", None)
+        room_id = source.room_id if source else None
+        if event.room_id is not None and room_id == event.room_id:
+            found[f"{room_of(source)} ya está ocupada {hours} por la clase de {who} "
+                  f"(con {cls.teacher.name})."] = "room"
+        if cls.teacher_id in teacher_ids:
+            found[f"{cls.teacher.name} no puede estar en dos lugares a la vez: {hours} tiene clase con "
+                  f"{who}{place(source)}."] = "teacher"
+        if student and student.id in student_ids:
+            found[f"{student.name} ya tiene clase {hours} con {cls.teacher.name}{place(source)}."] = "student"
+    return [{"kind": kind, "message": message} for message, kind in found.items()]
+
+
+async def _event_conflicts(db: AsyncSession, event, exclude_id: int | None = None) -> list[str]:
+    return [c["message"] for c in await _event_conflict_details(db, event, exclude_id)]
 
 
 async def _ensure_no_event_clash(db: AsyncSession, event: Event, exclude_id: int | None = None) -> None:
@@ -3849,14 +3873,15 @@ async def check_event(
 ):
     org_id = current_teacher.organization_id
     if not org_id:
-        return {"conflicts": []}
+        return {"conflicts": [], "details": []}
     draft = SimpleNamespace(
         organization_id=org_id, date=data.date, time_start=data.time_start, duration=data.duration,
         room_id=data.room_id,
         teachers=await _load_teachers_for_organization(db, data.teacher_ids, org_id),
         students=await _load_students_for_organization(db, data.student_ids, org_id),
     )
-    return {"conflicts": await _event_conflicts(db, draft, exclude_id)}
+    details = await _event_conflict_details(db, draft, exclude_id)
+    return {"conflicts": [c["message"] for c in details], "details": details}
 
 
 @router.post(

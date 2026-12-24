@@ -49,6 +49,7 @@ from app.core.security import should_refresh_token, refresh_access_token
 # IMPORTAR ROUTERS
 # ========================================
 from app.api.v1.recovery import router as recovery_router, admin_router as recovery_admin_router
+from app.api.v1.tuition import router as tuition_router
 from app.api.v1 import (
     auth_router,
     admin_router,
@@ -329,6 +330,7 @@ app.include_router(websocket_router,   prefix=f"{settings.API_V1_PREFIX}",      
 app.include_router(sync_router,        prefix=f"{settings.API_V1_PREFIX}/sync",         tags=["Sync"])
 app.include_router(recovery_router,    prefix=f"{settings.API_V1_PREFIX}",          tags=["Recoveries"])
 app.include_router(recovery_admin_router, prefix=f"{settings.API_V1_PREFIX}/admin", tags=["Recoveries"])
+app.include_router(tuition_router,     prefix=f"{settings.API_V1_PREFIX}/tuition",  tags=["Tuition"])
 app.include_router(batch_router,       prefix=f"{settings.API_V1_PREFIX}/batch",        tags=["Batch"])
 app.include_router(notes_router,       prefix=f"{settings.API_V1_PREFIX}/notes",        tags=["Notes"])
 

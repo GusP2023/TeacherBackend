@@ -46,7 +46,7 @@ class EventClashTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as error:
             await _ensure_no_event_clash(db_with(other, classes=[lesson(room=2, teacher=7)]),
                                          event(None, room=2))
-        self.assertEqual(error.exception.detail, "Choca con la clase de Alumno 9 de las 16:00: ocupa la sala.")
+        self.assertEqual(error.exception.detail, "La sala ya está ocupada de 16:00 a 16:45 por la clase de Alumno 9 (con Profe 7).")
 
     async def test_back_to_back_and_unrelated_events_are_allowed(self):
         await _ensure_no_event_clash(db_with(event(1, teachers=[5])), event(None, at=time(17, 0), teachers=[5]))
