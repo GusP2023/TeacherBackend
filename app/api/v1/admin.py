@@ -3731,6 +3731,35 @@ async def _load_students_for_organization(db: AsyncSession, student_ids: list[in
     return list(students)
 
 
+def _event_slot(event: Event) -> tuple:
+    """Lo que puede hacer chocar un evento con otro."""
+    return (event.date, event.time_start, event.duration, event.room_id,
+            {t.id for t in event.teachers}, {s.id for s in event.students})
+
+
+async def _ensure_no_event_clash(db: AsyncSession, event: Event, exclude_id: int | None = None) -> None:
+    """409 si otro evento del mismo día y horario comparte sala, profesores o alumnos."""
+    result = await db.execute(
+        select(Event).where(Event.organization_id == event.organization_id, Event.date == event.date)
+    )
+    start = event.time_start.hour * 60 + event.time_start.minute
+    teacher_ids = {t.id for t in event.teachers}
+    student_ids = {s.id for s in event.students}
+    for other in result.scalars().all():
+        other_start = other.time_start.hour * 60 + other.time_start.minute
+        if other.id == exclude_id or start >= other_start + other.duration or other_start >= start + event.duration:
+            continue
+        busy = [t.name for t in other.teachers if t.id in teacher_ids]
+        busy += [s.name for s in other.students if s.id in student_ids]
+        if event.room_id is not None and other.room_id == event.room_id:
+            busy.insert(0, "la sala")
+        if busy:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Choca con el evento «{other.title}» de las {other.time_start:%H:%M}: ya ocupa {', '.join(busy)}.",
+            )
+
+
 @router.post(
     "/events",
     response_model=EventResponse,
@@ -3806,6 +3835,7 @@ async def create_event(
     )
     event.teachers = validated_teachers
     event.students = validated_students
+    await _ensure_no_event_clash(db, event)
     db.add(event)
     await db.commit()
     await db.refresh(event)
@@ -3925,6 +3955,7 @@ async def update_event(
         )
 
     data_dict = data.model_dump(exclude_unset=True)
+    before = _event_slot(event)
 
     if "event_type" in data_dict and data.event_type is not None:
         if data.event_type not in EVENT_TYPES:
@@ -3993,6 +4024,10 @@ async def update_event(
         event.students = await _load_students_for_organization(
             db, data.student_ids or [], current_teacher.organization_id
         )
+
+    # Cambiar solo el título o las notas no revisa choques (puede haber eventos viejos superpuestos)
+    if _event_slot(event) != before:
+        await _ensure_no_event_clash(db, event, exclude_id=event.id)
 
     await db.commit()
     await db.refresh(event)
