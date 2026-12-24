@@ -168,6 +168,11 @@ class Teacher(Base, TimestampMixin):
         Boolean, default=True, server_default=true(), nullable=False
     )
 
+    # Sube al cambiar la contraseña: los tokens con un número anterior dejan de valer
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+
     must_change_password: Mapped[bool] = mapped_column(
         Boolean,
         nullable=False,

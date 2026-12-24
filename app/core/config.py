@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     # API
     # ========================================
     API_V1_PREFIX: str = "/api/v1"
-    PROJECT_NAME: str = "ProfesorSYS"
+    PROJECT_NAME: str = "Virtuoso Suite"
     
     # ========================================
     # CORS (Cross-Origin Resource Sharing)
@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     # ========================================
     # Correo (Resend). Sin estas tres variables no se envía nada y todo lo demás funciona.
     RESEND_API_KEY: str = ""
-    EMAIL_FROM: str = ""      # ej: ProfesorSYS <avisos@tudominio.com>
+    EMAIL_FROM: str = ""      # ej: Virtuoso Suite <avisos@tudominio.com>
     PANEL_URL: str = ""       # dirección pública del panel, para los enlaces de los correos
 
     class Config:

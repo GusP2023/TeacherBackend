@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.academic import AcademicYear
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.class_model import Class, ClassStatus
-from app.models.enrollment import Enrollment
+from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.instrument import Instrument
 from app.models.organization import Organization
 from app.models.payment import Payment, PaymentConcept
@@ -48,6 +48,23 @@ async def build(db: AsyncSession, org_id: int, year: AcademicYear) -> dict:
         {"student": s, "subject": i, "teacher": t, "date": d.isoformat(), "reason": r} for s, i, t, d, r in rows
     ]
 
+    # Suspendidos hoy (es un estado actual, no depende de la gestión elegida)
+    paused = (await db.execute(
+        select(Student.name, Instrument.name, Teacher.name, Enrollment.suspended_at,
+               Enrollment.suspended_until, Enrollment.suspended_reason, Student.phone, Student.tutor_name)
+        .select_from(Enrollment)
+        .join(Student, Student.id == Enrollment.student_id)
+        .join(Instrument, Instrument.id == Enrollment.instrument_id)
+        .join(Teacher, Teacher.id == Enrollment.teacher_id)
+        .where(Teacher.organization_id == org_id, Enrollment.status == EnrollmentStatus.SUSPENDED)
+        .order_by(Enrollment.suspended_at, Student.name)
+    )).all()
+    suspended = [
+        {"student": s, "subject": i, "teacher": t, "since": since.isoformat() if since else None,
+         "until": until.isoformat() if until else None, "reason": reason, "phone": phone, "tutor": tutor}
+        for s, i, t, since, until, reason, phone, tutor in paused
+    ]
+
     previous = (await db.execute(
         select(AcademicYear).where(AcademicYear.organization_id == org_id, AcademicYear.end_date < year.start_date)
         .order_by(AcademicYear.end_date.desc()).limit(1)
@@ -84,6 +101,7 @@ async def build(db: AsyncSession, org_id: int, year: AcademicYear) -> dict:
         "by_subject": counts(lambda w: w["subject"]),
         "by_teacher": counts(lambda w: w["teacher"]),
         "not_returned": not_returned,
+        "suspended": suspended,
     }
 
 

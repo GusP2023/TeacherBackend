@@ -16,7 +16,7 @@ from app.core.compensation import DEFAULT_TARIFF_GROUP, DEFAULT_TARIFF_INDIVIDUA
 from app.core.database import get_db
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
-from app.core.security import create_access_token, get_password_hash, security, should_refresh_token, refresh_access_token, decode_token
+from app.core.security import create_access_token, create_user_token, ensure_token_current, get_password_hash, security, should_refresh_token, refresh_access_token, decode_token
 from app.crud import teacher
 from app.crud import organization as org_crud
 from app.crud import invitation as invitation_crud
@@ -57,7 +57,7 @@ async def _send_verification(db: AsyncSession, user: Teacher) -> bool:
     await db.commit()
     url = email.link(f"/verificar?token={token}")
     return await email.send_quietly(
-        [user.email], "Verificá tu correo - ProfesorSYS",
+        [user.email], "Verificá tu correo - Virtuoso Suite",
         f'<p>Hola {escape(user.name)},</p><p><a href="{url}">Tocá acá para activar tu cuenta</a>. '
         "El enlace vale 48 horas.</p>",
     )
@@ -91,7 +91,7 @@ async def verify_email(request: Request, data: TokenOnly, db: AsyncSession = Dep
         raise HTTPException(status_code=400, detail="El enlace no vale o ya se usó. Pedí uno nuevo.")
     user.email_verified = True
     await db.commit()
-    return Token(access_token=create_access_token(data={"sub": user.email}))
+    return Token(access_token=create_user_token(user))
 
 
 @router.post("/resend-verification")
@@ -118,7 +118,7 @@ async def forgot_password(request: Request, data: EmailOnly, db: AsyncSession = 
         await db.commit()
         url = email.link(f"/restablecer?token={token}")
         await email.send_quietly(
-            [user.email], "Cambiar contraseña - ProfesorSYS",
+            [user.email], "Cambiar contraseña - Virtuoso Suite",
             f'<p><a href="{url}">Tocá acá para elegir una contraseña nueva</a>. El enlace vale 1 hora. '
             "Si no lo pediste, ignorá este correo.</p>",
         )
@@ -135,8 +135,9 @@ async def reset_password(request: Request, data: ResetPassword, db: AsyncSession
     user.password_hash = get_password_hash(data.password)
     user.must_change_password = False
     user.email_verified = True  # abrió el enlace en ese correo
+    user.token_version = (user.token_version or 0) + 1  # cierra las sesiones anteriores
     await db.commit()
-    return Token(access_token=create_access_token(data={"sub": user.email}))
+    return Token(access_token=create_user_token(user))
 
 
 @router.post("/login", response_model=Token)
@@ -190,7 +191,7 @@ async def login(
             detail="Tu cuenta está desactivada. Contactá a tu institución.",
         )
 
-    access_token = create_access_token(data={"sub": teacher_obj.email})
+    access_token = create_user_token(teacher_obj)
 
     # Loguear login exitoso
     await log_event(
@@ -524,8 +525,11 @@ async def refresh_token(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+        # Un token vencido se puede renovar, uno de una contraseña anterior no
+        ensure_token_current(payload, teacher_obj)
+
         # Crear nuevo token con 30 días de validez manteniendo el email guardado en sub
-        new_token = create_access_token({"sub": teacher_obj.email})
+        new_token = create_user_token(teacher_obj)
         return Token(access_token=new_token, token_type="bearer")
         
     except JWTError as e:

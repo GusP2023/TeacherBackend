@@ -14,6 +14,7 @@ from app.models.organization import Organization
 
 MUSIC = "music"
 DEFAULT_MAX_SCHEDULES = 2
+PALETTES = ("oro", "azul")
 
 
 def _template(label, subjects, levels, duration, start, end, break_start=None, break_end=None, name="",
@@ -82,6 +83,7 @@ def resolve(stored: dict | None) -> dict:
         "charges_enrollment_fee": stored.get("charges_enrollment_fee", True),
         "offers_single_classes": stored.get("offers_single_classes", True),
         "max_schedules": int(stored.get("max_schedules") or DEFAULT_MAX_SCHEDULES),
+        "palette": stored.get("palette") if stored.get("palette") in PALETTES else "oro",
         "configured": "institution_type" in stored,
     }
 

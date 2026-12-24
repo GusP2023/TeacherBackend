@@ -52,6 +52,12 @@ class InstitutionTests(CalendarTests):
             with self.assertRaises(HTTPException):
                 await I.update_profile(InstitutionProfileUpdate(**bad), self.db, self._me())
 
+    async def test_palette_is_saved_without_marking_configured(self) -> None:
+        profile = await I.update_profile(InstitutionProfileUpdate(palette="azul"), self.db, self._me())
+        self.assertEqual((profile["palette"], profile["configured"]), ("azul", False))
+        profile = await I.apply_template(ApplyTemplate(institution_type="languages"), self.db, self._me())
+        self.assertEqual(profile["palette"], "azul")
+
     async def test_add_hide_and_recover_subject(self) -> None:
         me = self._me()
         common = (await institution.catalog(self.db, self.org.id))[0]

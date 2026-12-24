@@ -135,7 +135,7 @@ class TokenRefreshMiddleware(BaseHTTPMiddleware):
 
                 try:
                     # Verificar si el token debe ser refrescado
-                    if should_refresh_token(token):
+                    if should_refresh_token(token) and "X-New-Token" not in response.headers:
                         # Emitir nuevo token
                         new_token = refresh_access_token(token)
 
@@ -161,7 +161,7 @@ _redoc_url = "/redoc" if settings.ENVIRONMENT != "production" else None
 from app.core.limiter import limiter
 
 app = FastAPI(
-    title="ProfesorSYS API",
+    title="Virtuoso Suite API",
     description="Sistema de gestión para profesores de música",
     version="1.0.0",
     docs_url=_docs_url,
@@ -207,7 +207,7 @@ app.add_middleware(TokenRefreshMiddleware)
 
 @app.on_event("startup")
 async def startup_event():
-    print(">> Iniciando ProfesorSYS API...")
+    print(">> Iniciando Virtuoso Suite API...")
     print(f">> Entorno: {settings.ENVIRONMENT}")
     print(f">> Base de datos: {mask_database_url(settings.DATABASE_URL)}")
 
@@ -281,7 +281,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event():
-    print(">> Cerrando ProfesorSYS API...")
+    print(">> Cerrando Virtuoso Suite API...")
     shutdown_scheduler()
 
 
@@ -292,7 +292,7 @@ async def shutdown_event():
 @app.get("/")
 async def root():
     return {
-        "message": "ProfesorSYS API",
+        "message": "Virtuoso Suite API",
         "version": "1.0.0",
         "status": "online",
     }

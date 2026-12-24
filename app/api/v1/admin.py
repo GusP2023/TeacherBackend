@@ -1066,6 +1066,7 @@ async def reset_teacher_password(
 
     temporary_password = generate_temporary_password()
     target.password_hash = get_password_hash(temporary_password)
+    target.token_version = (target.token_version or 0) + 1  # cierra sus sesiones
     target.must_change_password = True
     await db.commit()
 
@@ -3587,6 +3588,7 @@ class EventCreate(BaseModel):
     notes: str | None = None
     teacher_ids: list[int] = Field(default_factory=list)
     student_ids: list[int] = Field(default_factory=list)
+    lead_teacher_id: int | None = None
 
 
 class EventUpdate(BaseModel):
@@ -3602,6 +3604,7 @@ class EventUpdate(BaseModel):
     notes: str | None = None
     teacher_ids: list[int] | None = None
     student_ids: list[int] | None = None
+    lead_teacher_id: int | None = None
 
 
 class TeacherBrief(BaseModel):
@@ -3641,6 +3644,7 @@ class EventResponse(BaseModel):
     created_by_id: int | None
     created_by: TeacherBrief | None
     teachers: list[TeacherBrief]
+    lead_teacher_id: int | None = None
     students: list[StudentBrief]
     calendar_emails: list[str]
     created_at: str
@@ -3676,6 +3680,7 @@ def build_event_response(event: Event) -> dict:
         "created_by_id": event.created_by_id,
         "created_by": event.created_by,
         "teachers": event.teachers,
+        "lead_teacher_id": event.lead_teacher_id,
         "students": event.students,
         "calendar_emails": sorted(emails),
         "created_at": event.created_at.isoformat() if event.created_at else None,
@@ -3731,6 +3736,14 @@ async def _load_students_for_organization(db: AsyncSession, student_ids: list[in
             detail=f"Student no encontrado en tu organización: {missing[0]}.",
         )
     return list(students)
+
+
+def _ensure_lead_in_event(lead_teacher_id: int | None, teachers: list) -> None:
+    if lead_teacher_id is not None and lead_teacher_id not in {t.id for t in teachers}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El encargado tiene que ser uno de los profesores del evento.",
+        )
 
 
 def _event_slot(event: Event) -> tuple:
@@ -3835,6 +3848,8 @@ async def create_event(
         notes=data.notes,
         created_by_id=current_teacher.id,
     )
+    _ensure_lead_in_event(data.lead_teacher_id, validated_teachers)
+    event.lead_teacher_id = data.lead_teacher_id
     event.teachers = validated_teachers
     event.students = validated_students
     await _ensure_no_event_clash(db, event)
@@ -4021,6 +4036,12 @@ async def update_event(
         event.teachers = await _load_teachers_for_organization(
             db, data.teacher_ids or [], current_teacher.organization_id
         )
+
+    if "lead_teacher_id" in data_dict:
+        _ensure_lead_in_event(data.lead_teacher_id, event.teachers)
+        event.lead_teacher_id = data.lead_teacher_id
+    elif event.lead_teacher_id not in {t.id for t in event.teachers}:
+        event.lead_teacher_id = None  # se quitó al encargado de los profesores
 
     if "student_ids" in data_dict:
         event.students = await _load_students_for_organization(
@@ -4844,6 +4865,45 @@ async def list_availability(
 
     result = await db.execute(query)
     return result.scalars().all()
+
+
+@router.get("/teachers/{teacher_id}/week", summary="Semana de un profesor: disponibilidad y horas ocupadas")
+async def teacher_week(
+    teacher_id: int,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_panel_member),
+):
+    teacher = await db.get(Teacher, teacher_id)
+    if not teacher or teacher.organization_id != current_teacher.organization_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Profesor no encontrado.")
+    availability = (await db.execute(
+        select(TeacherAvailability.day, TeacherAvailability.time_start, TeacherAvailability.time_end)
+        .where(TeacherAvailability.teacher_id == teacher_id, TeacherAvailability.active == True)
+    )).all()
+    busy = (await db.execute(
+        select(Schedule.day, Schedule.time, Schedule.duration, Enrollment.format)
+        .join(Enrollment, Enrollment.id == Schedule.enrollment_id)
+        .where(
+            Schedule.teacher_id == teacher_id,
+            Schedule.active == True,
+            or_(Schedule.valid_until.is_(None), Schedule.valid_until >= date.today()),
+            Enrollment.status == EnrollmentStatus.ACTIVE,
+        )
+    )).all()
+    value = lambda item: getattr(item, "value", item)
+    return {
+        "availability": [
+            {"day": value(day), "time_start": f"{start:%H:%M}", "time_end": f"{end:%H:%M}"}
+            for day, start, end in availability
+        ],
+        # Los alumnos de un grupo comparten la misma hora: se muestra una sola vez
+        "busy": [
+            {"day": day, "time": at, "duration": minutes, "format": kind}
+            for day, at, minutes, kind in sorted({
+                (value(day), f"{at:%H:%M}", minutes, value(kind)) for day, at, minutes, kind in busy
+            })
+        ],
+    }
 
 
 # ════════════════════════════════════════════════════════════
@@ -7482,6 +7542,7 @@ class AgendaEventItem(BaseModel):
     guest_name: str | None
     notes: str | None
     teachers: list[AgendaEventTeacher]
+    lead_teacher_id: int | None = None
     student_count: int
     model_config = ConfigDict(from_attributes=True)
 
@@ -7683,6 +7744,7 @@ async def get_admin_agenda(
             guest_name=ev.guest_name,
             notes=ev.notes,
             teachers=[AgendaEventTeacher(id=t.id, name=t.name) for t in ev.teachers],
+            lead_teacher_id=ev.lead_teacher_id,
             student_count=len(ev.students or []),
         ))
 

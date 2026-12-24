@@ -70,7 +70,7 @@ async def update_profile(
     if changes.get("subject_durations") is not None:
         changes["subject_durations"] = {str(k): v for k, v in changes["subject_durations"].items()}
     for key in ("subject_label", "levels", "class_duration", "day_start", "day_end",
-                "license_mode", "license_pays_teacher", "subject_durations"):
+                "license_mode", "license_pays_teacher", "subject_durations", "palette"):
         if key in changes and changes[key] is None:
             del changes[key]
     merged = {**institution.resolve(org.profile), **changes}
@@ -79,7 +79,9 @@ async def update_profile(
     start, end = merged["break_start"], merged["break_end"]
     if (start is None) != (end is None) or (start and not merged["day_start"] <= start < end <= merged["day_end"]):
         raise HTTPException(status_code=422, detail="La pausa necesita inicio y fin dentro del horario de atención.")
-    org.profile = {**(org.profile or {}), "institution_type": merged["institution_type"], **changes}
+    # Elegir solo los colores no cuenta como haber configurado la institución
+    stamp = {} if set(changes) <= {"palette"} else {"institution_type": merged["institution_type"]}
+    org.profile = {**(org.profile or {}), **stamp, **changes}
     await db.commit()
     return institution.resolve(org.profile)
 
@@ -103,7 +105,7 @@ async def apply_template(
     kept = {
         key: value for key, value in (org.profile or {}).items()
         if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "subject_durations", "logo",
-                   "charges_monthly_fee", "charges_enrollment_fee", "offers_single_classes", "max_schedules")
+                   "charges_monthly_fee", "charges_enrollment_fee", "offers_single_classes", "max_schedules", "palette")
     }
     org.profile = {
         **kept,

@@ -218,6 +218,13 @@ class Event(Base, TimestampMixin):
         comment="Teacher que creó el evento (SET NULL si se elimina el teacher)"
     )
 
+    lead_teacher_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("teachers.id", ondelete="SET NULL"),
+        nullable=True,
+        comment="Encargado del evento, elegido entre sus profesores"
+    )
+
     # ── Relaciones ────────────────────────────────────────────────────────────
 
     organization: Mapped["Organization"] = relationship(

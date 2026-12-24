@@ -146,6 +146,21 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return encoded_jwt
 
 
+def create_user_token(user) -> str:
+    """Token de sesión de un usuario, atado a la versión actual de su contraseña."""
+    return create_access_token({"sub": user.email, "ver": getattr(user, "token_version", 0) or 0})
+
+
+def ensure_token_current(payload: dict, user) -> None:
+    """401 si la contraseña cambió después de emitido el token."""
+    if payload.get("ver", 0) != (getattr(user, "token_version", 0) or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="La sesión se cerró porque cambió la contraseña. Volvé a iniciar sesión.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def decode_token(token: str) -> dict:
     """
     Decodifica y valida un token JWT.
@@ -254,7 +269,7 @@ def refresh_access_token(token: str) -> str:
         )
 
     # Crear nuevo token con el mismo email pero nueva expiración
-    new_token = create_access_token({"sub": email})
+    new_token = create_access_token({"sub": email, "ver": payload.get("ver", 0)})
     return new_token
 
 
@@ -306,6 +321,8 @@ async def get_current_teacher(
             detail="Teacher no encontrado",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    ensure_token_current(payload, teacher_obj)
 
     if not teacher_obj.active:
         raise HTTPException(
@@ -472,6 +489,8 @@ async def get_current_teacher_ws(
 
     if teacher_obj is None:
         raise Exception("Teacher no encontrado")
+
+    ensure_token_current(payload, teacher_obj)
 
     if not teacher_obj.active:
         raise Exception("Cuenta desactivada.")

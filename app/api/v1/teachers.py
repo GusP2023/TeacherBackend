@@ -2,7 +2,9 @@
 Teachers endpoints - Perfil del profesor (solo su propia información)
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from datetime import date, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -10,10 +12,11 @@ from sqlalchemy import select
 from app.core.database import get_db
 from app.core.limiter import limiter
 from app.core.logging import log_event, Actions
-from app.core.security import get_current_teacher, get_password_hash, verify_password
+from app.core.security import create_user_token, get_current_teacher, get_password_hash, verify_password
 from app.core.permissions import resolve_permissions
 from app.crud import teacher
 from app.services import institution
+from app.models.event import Event
 from app.models.teacher import Teacher
 from app.models.instrument import Instrument
 from app.schemas.teacher import TeacherUpdate, TeacherResponse, ChangePasswordRequest
@@ -122,6 +125,7 @@ async def update_my_profile(
 @limiter.limit("5/minute")
 async def change_my_password(
     request: Request,
+    response: Response,
     data: ChangePasswordRequest,
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher),
@@ -144,6 +148,9 @@ async def change_my_password(
 
     current_teacher.password_hash = get_password_hash(data.new_password)
     current_teacher.must_change_password = False
+    current_teacher.token_version = (current_teacher.token_version or 0) + 1
+    # Las demás sesiones quedan cerradas; esta sigue con el token nuevo
+    response.headers["X-New-Token"] = create_user_token(current_teacher)
     await db.commit()
 
     teacher_id = current_teacher.id
@@ -211,3 +218,40 @@ async def update_my_instruments(
     response = TeacherResponse.model_validate(current_teacher)
     response.permissions = permissions
     return response
+
+
+# ── Eventos de la escuela ────────────────────────────────────────────────────
+
+@router.get("/me/events", summary="Próximos eventos donde participa el profesor")
+async def my_events(
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(get_current_teacher),
+):
+    rows = await db.execute(
+        select(Event)
+        .join(Event.teachers)
+        .where(
+            Teacher.id == current_teacher.id,
+            Event.organization_id == current_teacher.organization_id,
+            # Un día de margen: el servidor va en UTC y la app filtra por su fecha local
+            Event.date >= date.today() - timedelta(days=1),
+        )
+        .order_by(Event.date, Event.time_start)
+        .limit(20)
+    )
+    return [event_for_teacher(event, current_teacher.id) for event in rows.scalars().unique().all()]
+
+
+def event_for_teacher(event: Event, teacher_id: int) -> dict:
+    role = None
+    if event.lead_teacher_id is not None:
+        role = "Encargado" if event.lead_teacher_id == teacher_id else "Asistente"
+    return {
+        "id": event.id,
+        "title": event.title,
+        "date": event.date,
+        "time_start": event.time_start,
+        "duration": event.duration,
+        "room_name": event.room.name if event.room else None,
+        "role": role,
+    }

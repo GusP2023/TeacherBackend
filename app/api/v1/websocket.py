@@ -14,7 +14,7 @@ from datetime import datetime
 
 logger = logging.getLogger("uvicorn.error")
 
-from app.core.security import get_current_teacher_ws, decode_token
+from app.core.security import get_current_teacher_ws, decode_token, ensure_token_current
 from app.core.database import async_session_maker
 from app.crud import teacher as teacher_crud
 from app.models.teacher import Teacher
@@ -196,6 +196,8 @@ async def websocket_endpoint(
         
         if not teacher:
             raise Exception("Teacher no encontrado")
+
+        ensure_token_current(payload, teacher)
 
         if not teacher.active:
             raise Exception("Cuenta desactivada.")
