@@ -19,6 +19,7 @@ class InstitutionProfile(BaseModel):
     hidden_subject_ids: list[int] = []
     license_mode: str = "recovery"
     license_pays_teacher: bool = False
+    recovery_needs_approval: bool = True
     subject_durations: dict[str, int] = {}
     charges_monthly_fee: bool = True
     charges_enrollment_fee: bool = True
@@ -40,6 +41,7 @@ class InstitutionProfileUpdate(BaseModel):
     break_end: str | None = None
     license_mode: Literal["recovery", "record", "none"] | None = None
     license_pays_teacher: bool | None = None
+    recovery_needs_approval: bool | None = None
     charges_monthly_fee: bool | None = None
     charges_enrollment_fee: bool | None = None
     offers_single_classes: bool | None = None

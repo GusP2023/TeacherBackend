@@ -79,6 +79,7 @@ def resolve(stored: dict | None) -> dict:
         # Lo elegido a mano manda sobre la plantilla; las escuelas anteriores siguen con recuperación
         "license_mode": stored.get("license_mode") or stored.get("template_license_mode") or "recovery",
         "license_pays_teacher": bool(stored.get("license_pays_teacher")),
+        "recovery_needs_approval": stored.get("recovery_needs_approval", True),
         "subject_durations": dict(stored.get("subject_durations") or {}),
         # Qué se cobra y cuántos horarios admite cada inscripción
         "charges_monthly_fee": stored.get("charges_monthly_fee", True),

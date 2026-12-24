@@ -72,7 +72,7 @@ async def update_profile(
     if changes.get("subject_durations") is not None:
         changes["subject_durations"] = {str(k): v for k, v in changes["subject_durations"].items()}
     for key in ("subject_label", "levels", "class_duration", "day_start", "day_end",
-                "license_mode", "license_pays_teacher", "subject_durations", "palette", "work_days"):
+                "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "palette", "work_days"):
         if key in changes and changes[key] is None:
             del changes[key]
     merged = {**institution.resolve(org.profile), **changes}
@@ -106,9 +106,9 @@ async def apply_template(
     # La regla de licencias elegida a mano y las duraciones por materia se conservan
     kept = {
         key: value for key, value in (org.profile or {}).items()
-        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "subject_durations", "logo",
+        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "logo",
                    "charges_monthly_fee", "charges_enrollment_fee", "offers_single_classes", "max_schedules", "palette",
-                   "work_days")
+                   "work_days", "recovery_needs_approval")
     }
     org.profile = {
         **kept,

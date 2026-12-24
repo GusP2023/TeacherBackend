@@ -54,6 +54,13 @@ class RecoveryRequestTests(base.CalendarTests):
         self._save(Subscription(organization_id=self.org.id, plan="independent_paid", status="active"))
         self.assertFalse(await recovery.needs_approval(self.db, self.profe))
 
+    async def test_school_can_turn_approval_off(self) -> None:
+        self._prepare()
+        self.org.profile = {"recovery_needs_approval": False}
+        self.s.commit()
+        self.assertFalse(await recovery.needs_approval(self.db, self.profe))
+        await C.create_recovery_class(self._data(), db=self.db, current_teacher=self.profe)
+
     async def test_teacher_cannot_create_directly_except_from_partials(self) -> None:
         self._prepare()
         with self.assertRaises(HTTPException) as ctx:

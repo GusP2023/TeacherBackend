@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.access_scope import has_org_scope
 from app.core.permissions import resolve_permissions
 from app.models.recovery import RecoveryRequest, TeacherNotice
-from app.services import subscriptions
+from app.services import institution, subscriptions
 
 APPROVE_PERMISSION = "students.edit_schedule"
 
@@ -27,7 +27,10 @@ async def needs_approval(db: AsyncSession, teacher) -> bool:
     if teacher.organization_id is None or can_approve(teacher):
         return False
     sub = await subscriptions.get(db, teacher.organization_id)
-    return sub is None or sub.plan == subscriptions.PLAN_SCHOOL
+    if sub is not None and sub.plan != subscriptions.PLAN_SCHOOL:
+        return False
+    # La escuela puede apagarlo (por ejemplo, mientras nadie use el panel)
+    return (await institution.get_profile(db, teacher.organization_id))["recovery_needs_approval"]
 
 
 async def reserved_credits(db: AsyncSession, enrollment_id: int) -> int:
