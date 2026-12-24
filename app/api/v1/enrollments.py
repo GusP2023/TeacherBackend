@@ -651,7 +651,8 @@ async def reactivate_enrollment_put(
     - Actualiza suspension_history con reactivated_at
     """
     from app.crud.enrollment import reactivate_enrollment as reactivate_enroll_crud
-    from app.crud.schedule import check_schedule_availability_dates
+    from datetime import time as time_type
+    from app.crud.schedule import check_schedule_availability_dates, check_schedule_conflict
     from app.models.enrollment import Enrollment, EnrollmentStatus
     from app.models.class_model import Class
     # pyrefly: ignore [missing-import]
@@ -700,8 +701,22 @@ async def reactivate_enrollment_put(
             day=schedule_data.day,
             time_str=schedule_data.time,
             teacher_id=target_teacher_id,
-            from_date=data.reactivate_from
+            from_date=data.reactivate_from,
+            exclude_enrollment_id=enrollment_id,
+            duration=schedule_data.duration or 45,
         )
+
+        # También los horarios fijos de otros alumnos (las clases lejanas aún no existen)
+        other = await check_schedule_conflict(
+            db, teacher_id=target_teacher_id, day=schedule_data.day,
+            time=time_type.fromisoformat(str(schedule_data.time)), duration=schedule_data.duration or 45,
+            enrollment_id=enrollment_id,
+        )
+        if other:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"El profesor ya tiene un horario que se pisa con las {schedule_data.time}.",
+            )
 
         if conflicts:
             conflicts_all.extend(conflicts)

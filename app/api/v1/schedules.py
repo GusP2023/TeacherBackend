@@ -197,6 +197,7 @@ async def check_availability(
     from_date: date = Query(..., description="Fecha inicial (YYYY-MM-DD)"),
     to_date: Optional[date] = Query(None, description="Fecha final (YYYY-MM-DD)"),
     exclude_enrollment_id: Optional[int] = Query(None, description="Excluir clases de este enrollment (para reactivación)"),
+    duration: int = Query(45, ge=1, le=240, description="Duración del turno en minutos"),
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
@@ -251,7 +252,8 @@ async def check_availability(
         teacher_id=current_teacher.id,
         from_date=from_date,
         to_date=to_date,
-        exclude_enrollment_id=exclude_enrollment_id
+        exclude_enrollment_id=exclude_enrollment_id,
+        duration=duration,
     )
 
     # Formatear respuesta

@@ -3,7 +3,8 @@ CRUD operations for Schedule model
 """
 
 import logging
-from datetime import date, time
+from datetime import date, time, timedelta
+from datetime import time as datetime_time
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, update as sql_update, and_, or_, func, extract
 from sqlalchemy.orm import selectinload
@@ -12,7 +13,9 @@ from app.models.teacher import Teacher
 from app.services import room_periods
 from app.services import license_service
 from app.models.schedule import Schedule, DayOfWeek
-from app.models.attendance import Attendance
+from app.models.attendance import Attendance, AttendanceStatus
+from app.models.event import Event
+from app.models.recovery import RecoveryRequest
 from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.models.class_model import ClassFormat, Class, ClassType, ClassStatus
 from app.models.student import Student
@@ -252,6 +255,128 @@ async def check_schedule_conflict(
     return None
 
 
+def _minutes(at: time) -> int:
+    return at.hour * 60 + at.minute
+
+
+def _hours(at: time, duration: int) -> str:
+    end = _minutes(at) + duration
+    return f"de {at:%H:%M} a {end // 60 % 24:02d}:{end % 60:02d}"
+
+
+async def dated_conflicts(
+    db: AsyncSession,
+    teacher_id: int,
+    day,
+    start,
+    duration: int,
+    from_date: date,
+    to_date: date | None = None,
+    exclude_enrollment_id: int | None = None,
+    exclude_schedule_id: int | None = None,
+    group: bool = False,
+) -> list[dict]:
+    """
+    Lo que ocupa al profesor en fechas puntuales de ese día de la semana y se pisa con el horario:
+    clases (salvo con licencia), recuperaciones pedidas y eventos. No hace falta que empiecen juntos.
+    """
+    if isinstance(start, str):
+        start = datetime_time.fromisoformat(start)
+    day_num = DAY_TO_NUM.get(str(getattr(day, "value", day)).lower())
+    if day_num is None:
+        return []
+    to_date = to_date or from_date + timedelta(days=365)
+    begin, end = _minutes(start), _minutes(start) + duration
+
+    def clashes(on: date, at: time, minutes: int) -> bool:
+        # isoweekday: lunes 1 ... domingo 7; DAY_TO_NUM: domingo 0
+        return on.isoweekday() % 7 == day_num and _minutes(at) < end and begin < _minutes(at) + minutes
+
+    found: list[dict] = []
+
+    query = (
+        select(Class, Student)
+        .join(Enrollment, Class.enrollment_id == Enrollment.id)
+        .join(Student, Enrollment.student_id == Student.id)
+        .outerjoin(Attendance, Attendance.class_id == Class.id)
+        .where(
+            Class.teacher_id == teacher_id,
+            Class.date >= from_date,
+            Class.date <= to_date,
+            Class.status == ClassStatus.SCHEDULED,
+            Enrollment.status == EnrollmentStatus.ACTIVE,
+            or_(Attendance.id.is_(None), Attendance.status != AttendanceStatus.LICENSE),
+        )
+    )
+    if exclude_enrollment_id is not None:
+        query = query.where(Class.enrollment_id != exclude_enrollment_id)
+    if exclude_schedule_id is not None:
+        query = query.where(or_(Class.schedule_id.is_(None), Class.schedule_id != exclude_schedule_id))
+    for cls, student in (await db.execute(query)).all():
+        # Los grupales comparten el turno exacto
+        shared = group and cls.format == ClassFormat.GROUP and cls.time == start and cls.duration == duration
+        if not shared and clashes(cls.date, cls.time, cls.duration):
+            found.append({
+                "date": cls.date, "time": cls.time, "duration": cls.duration, "type": cls.type.value,
+                "student_id": student.id, "student_name": student.name,
+                "label": f"{'recuperación' if cls.type == ClassType.RECOVERY else 'clase'} de {student.name}",
+            })
+
+    pending = await db.execute(
+        select(RecoveryRequest, Student)
+        .join(Enrollment, RecoveryRequest.enrollment_id == Enrollment.id)
+        .join(Student, Enrollment.student_id == Student.id)
+        .where(
+            RecoveryRequest.teacher_id == teacher_id,
+            RecoveryRequest.status == "pending",
+            RecoveryRequest.date >= max(from_date, date.today()),
+            RecoveryRequest.date <= to_date,
+        )
+    )
+    for item, student in pending.all():
+        if item.enrollment_id != exclude_enrollment_id and clashes(item.date, item.time, item.duration):
+            found.append({
+                "date": item.date, "time": item.time, "duration": item.duration, "type": "request",
+                "student_id": student.id, "student_name": student.name,
+                "label": f"recuperación pedida de {student.name}",
+            })
+
+    events = await db.execute(
+        select(Event).join(Event.teachers)
+        .where(Teacher.id == teacher_id, Event.date >= from_date, Event.date <= to_date)
+    )
+    for event in events.scalars().unique().all():
+        if clashes(event.date, event.time_start, event.duration):
+            found.append({
+                "date": event.date, "time": event.time_start, "duration": event.duration, "type": "event",
+                "student_id": 0, "student_name": event.title,
+                "label": f"evento «{event.title}»",
+            })
+
+    return sorted(found, key=lambda c: (c["date"], c["time"]))
+
+
+def busy_message(conflicts: list[dict]) -> str:
+    shown = "; ".join(
+        f"{c['date']:%d/%m} {_hours(c['time'], c['duration'])} ({c['label']})" for c in conflicts[:3]
+    )
+    more = f" y {len(conflicts) - 3} más" if len(conflicts) > 3 else ""
+    return (f"El profesor no puede estar en dos lugares a la vez: ya está ocupado el {shown}{more}. "
+            "Movelo o cancelalo primero, o elegí otra hora.")
+
+
+async def _ensure_no_dated_conflict(db: AsyncSession, teacher_id, day, start, duration, from_date, enrollment_id=None,
+                                    exclude_schedule_id=None, exclude_enrollment_id=None) -> None:
+    enrollment_obj = await db.get(Enrollment, enrollment_id) if enrollment_id else None
+    conflicts = await dated_conflicts(
+        db, teacher_id, day, start, duration, max(from_date or date.today(), date.today()),
+        exclude_enrollment_id=exclude_enrollment_id, exclude_schedule_id=exclude_schedule_id,
+        group=enrollment_obj is not None and enrollment_obj.format == ClassFormat.GROUP,
+    )
+    if conflicts:
+        raise ValueError(busy_message(conflicts))
+
+
 async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
     """
     Crear un horario nuevo (template recurrente)
@@ -294,6 +419,11 @@ async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
             f"de {conflict.time.strftime('%H:%M')} a {conflict_end_time.strftime('%H:%M')} "
             f"(Inscripción ID: {conflict.enrollment_id})"
         )
+
+    await _ensure_no_dated_conflict(
+        db, schedule_data.teacher_id, schedule_data.day, schedule_data.time, schedule_data.duration,
+        schedule_data.valid_from, enrollment_id=schedule_data.enrollment_id,
+    )
 
     schedule = Schedule(**schedule_data.model_dump())
 
@@ -393,6 +523,12 @@ async def update(
                 f"(Inscripción ID: {conflict.enrollment_id})"
             )
 
+        if (new_day, new_time, new_duration) != (schedule_obj.day, schedule_obj.time, schedule_obj.duration):
+            await _ensure_no_dated_conflict(
+                db, schedule_obj.teacher_id, new_day, new_time, new_duration, schedule_obj.valid_from,
+                enrollment_id=schedule_obj.enrollment_id, exclude_schedule_id=schedule_id,
+            )
+
     room_changed = 'room_id' in update_data and update_data.get('room_id') != schedule_obj.room_id
 
     for field, value in update_data.items():
@@ -464,6 +600,20 @@ async def validate_slot_availability(
         s_end = (datetime.combine(datetime.today(), s_start) + timedelta(minutes=s.duration)).time()
         if new_start < s_end and new_end > s_start:
             overlapping.append(s)
+
+    dated = await dated_conflicts(
+        db, teacher_id, day, time_obj, duration, date.today(),
+        exclude_schedule_id=exclude_schedule_id, group=format == ClassFormat.GROUP,
+    )
+    if dated and not overlapping:
+        return {
+            "available": False,
+            "message": busy_message(dated),
+            "current_students": 0,
+            "max_students": settings.MAX_GROUP_CLASS_SIZE if format == ClassFormat.GROUP else 1,
+            "existing_format": None,
+            "conflict": True,
+        }
 
     if not overlapping:
         max_capacity = settings.MAX_GROUP_CLASS_SIZE if format == ClassFormat.GROUP else 1
@@ -831,86 +981,14 @@ async def check_schedule_availability_dates(
     teacher_id: int,
     from_date: date,
     to_date: date | None = None,
-    exclude_enrollment_id: int | None = None
+    exclude_enrollment_id: int | None = None,
+    duration: int = 45,
 ) -> list[dict]:
-    """
-    Verifica si un horario está disponible en un rango de fechas.
-
-    Retorna lista de conflictos (clases que ocupan ese horario):
-    - Clases regulares del mismo día/hora
-    - Clases de recuperación en ese día/hora específico
-    - Solo clases con status='scheduled' (las que realmente ocupan el horario)
-    - Solo enrollments activos
-
-    Args:
-        day: Día de la semana (monday-sunday)
-        time_str: Hora en formato HH:MM o HH:MM:SS
-        teacher_id: ID del profesor
-        from_date: Fecha inicial del rango
-        to_date: Fecha final del rango (default: fin de año)
-        exclude_enrollment_id: Opcional, excluir clases de este enrollment
-
-    Returns:
-        Lista de conflictos: [{"date": date, "type": str, "student_id": int, "student_name": str}]
-    """
-    from datetime import time as time_type
-
-    if not to_date:
-        # Default: hasta fin de año
-        to_date = date(from_date.year, 12, 31)
-
-    day_num = DAY_TO_NUM.get(day.lower())
-    if day_num is None:
-        return []
-
-    # Convertir time string a time object
-    if isinstance(time_str, str):
-        time_obj = time_type.fromisoformat(time_str)
-    else:
-        time_obj = time_str
-
-    # Buscar clases que REALMENTE ocupan el horario:
-    # - Classes con time == time_obj
-    # - Classes con date en rango [from_date, to_date]
-    # - Classes con día de semana == day_num
-    # - Classes con status == 'scheduled' (las únicas que ocupan horario)
-    # - Classes con enrollment.status == 'active' (enrollments activos)
-    # - Classes con enrollment_id != exclude_enrollment_id (si se especifica)
-    
-    query = (
-        select(Class, Student)
-        .join(Enrollment, Class.enrollment_id == Enrollment.id)
-        .join(Student, Enrollment.student_id == Student.id)
-        .where(
-            and_(
-                Class.teacher_id == teacher_id,
-                Class.time == time_obj,
-                Class.date >= from_date,
-                Class.date <= to_date,
-                Class.status == ClassStatus.SCHEDULED,  # ✅ Solo clases scheduled
-                Enrollment.status == EnrollmentStatus.ACTIVE,  # ✅ Solo enrollments activos
-                extract('dow', Class.date) == day_num
-            )
-        )
+    """Lo que ocupa ese turno desde una fecha. Ver dated_conflicts."""
+    return await dated_conflicts(
+        db, teacher_id, day, time_str, duration, from_date, to_date,
+        exclude_enrollment_id=exclude_enrollment_id,
     )
-    
-    # Excluir clases del enrollment que se está reactivando
-    if exclude_enrollment_id is not None:
-        query = query.where(Class.enrollment_id != exclude_enrollment_id)
-    
-    result = await db.execute(query)
-    conflicts = result.all()
-
-    conflict_list = []
-    for cls, student in conflicts:
-        conflict_list.append({
-            "date": cls.date,
-            "type": cls.type.value,
-            "student_id": student.id,
-            "student_name": student.name
-        })
-
-    return conflict_list
 
 
 async def reactivate_schedule(
@@ -946,25 +1024,19 @@ async def reactivate_schedule(
     if old_schedule.active:
         raise ValueError("El horario ya está activo. Usa 'Cambiar horario' en su lugar.")
 
-    conflicts = await check_schedule_availability_dates(
-        db=db,
-        day=old_schedule.day.value,
-        time_str=old_schedule.time.strftime("%H:%M"),
-        teacher_id=old_schedule.teacher_id,
-        from_date=valid_from,
-        exclude_enrollment_id=old_schedule.enrollment_id
+    other = await check_schedule_conflict(
+        db, teacher_id=old_schedule.teacher_id, day=old_schedule.day, time=old_schedule.time,
+        duration=old_schedule.duration, exclude_schedule_id=schedule_id, enrollment_id=old_schedule.enrollment_id,
     )
-
-    if conflicts:
-        dates_str = ", ".join(
-            [c["date"].strftime('%d-%b') + f" ({c['student_name']})" for c in conflicts[:3]]
-        )
-        if len(conflicts) > 3:
-            dates_str += f" (y {len(conflicts) - 3} más)"
+    if other:
         raise ValueError(
-            f"El horario {old_schedule.day.value} {old_schedule.time.strftime('%H:%M')} "
-            f"está ocupado desde {valid_from.strftime('%d/%m/%Y')}: {dates_str}."
+            f"El profesor no puede estar en dos lugares a la vez: ya tiene un horario "
+            f"{_hours(other.time, other.duration)} ese día."
         )
+    await _ensure_no_dated_conflict(
+        db, old_schedule.teacher_id, old_schedule.day, old_schedule.time, old_schedule.duration, valid_from,
+        enrollment_id=old_schedule.enrollment_id, exclude_enrollment_id=old_schedule.enrollment_id,
+    )
 
     new_schedule = Schedule(
         enrollment_id=old_schedule.enrollment_id,
@@ -1134,6 +1206,21 @@ async def change_schedule(
             f"Hay recuperaciones en ese horario: {dates_str}. "
             f"Mueve o cancela las recuperaciones primero."
         )
+
+    # El turno nuevo no puede pisarse con otro horario, clase, pedido ni evento del profesor
+    other = await check_schedule_conflict(
+        db, teacher_id=old_schedule.teacher_id, day=new_day, time=new_time, duration=old_schedule.duration,
+        exclude_schedule_id=schedule_id, enrollment_id=enrollment_id,
+    )
+    if other:
+        raise ValueError(
+            f"El profesor no puede estar en dos lugares a la vez: ya tiene un horario "
+            f"{_hours(other.time, other.duration)} ese día."
+        )
+    await _ensure_no_dated_conflict(
+        db, old_schedule.teacher_id, new_day, new_time, old_schedule.duration, change_from,
+        enrollment_id=enrollment_id, exclude_schedule_id=schedule_id,
+    )
 
     # Licencias automáticas de receso de hoy en adelante con crédito sin usar: se devuelven y el
     # generador las vuelve a crear según las fechas del horario nuevo (puede haber más o menos).
