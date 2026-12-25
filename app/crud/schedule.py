@@ -8,6 +8,7 @@ from datetime import time as datetime_time
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, delete, update as sql_update, and_, or_, func, extract
 from sqlalchemy.orm import selectinload
+from app.models.room import Room
 from app.models.room_period import RoomPeriod
 from app.models.teacher import Teacher
 from app.services import room_periods
@@ -511,6 +512,11 @@ async def update(
         )
 
     room_changed = 'room_id' in update_data and update_data.get('room_id') != schedule_obj.room_id
+    if room_changed and update_data['room_id'] is not None:
+        room = await db.get(Room, update_data['room_id'], options=[selectinload(Room.instruments)])
+        enrollment_obj = await db.get(Enrollment, schedule_obj.enrollment_id)
+        if room and not room_periods.fits({i.id for i in room.instruments}, enrollment_obj):
+            raise ValueError(f"{room.name}: {room_periods.NOT_FOR_SUBJECT}.")
 
     for field, value in update_data.items():
         setattr(schedule_obj, field, value)

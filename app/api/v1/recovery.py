@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.api.v1.websocket import notify_data_change
 from app.core.database import get_db
@@ -20,7 +21,7 @@ from app.models.recovery import RecoveryRequest, TeacherNotice
 from app.models.room import Room
 from app.models.teacher import Teacher
 from app.schemas.class_schema import ClassCreate
-from app.services import recovery
+from app.services import recovery, room_periods
 from app.services.academic_calendar import load_calendar
 
 router = APIRouter()          # profesor
@@ -73,12 +74,14 @@ async def _enrollment(db: AsyncSession, enrollment_id: int, org_id: int | None) 
     return found
 
 
-async def _room(db: AsyncSession, room_id: int | None, org_id: int) -> None:
+async def _room(db: AsyncSession, room_id: int | None, org_id: int, enrollment: Enrollment) -> None:
     if room_id is None:
         return
-    room = await db.get(Room, room_id)
+    room = await db.get(Room, room_id, options=[selectinload(Room.instruments)])
     if room is None or room.organization_id != org_id or not room.active:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Sala no encontrada.")
+    if not room_periods.fits({i.id for i in room.instruments}, enrollment):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{room.name}: {room_periods.NOT_FOR_SUBJECT}.")
 
 
 def _out(item: RecoveryRequest, enrollment: Enrollment | None, teacher: Teacher | None = None) -> dict:
@@ -281,8 +284,8 @@ async def approve_request(
 ):
     org_id = current_teacher.organization_id
     item = await _pending(db, request_id, org_id)
-    await _room(db, data.room_id, org_id)
     enrollment = await _enrollment(db, item.enrollment_id, org_id)
+    await _room(db, data.room_id, org_id, enrollment)
     slot = Slot(date=data.date or item.date, time=data.time or item.time, duration=data.duration or item.duration)
     moved = (slot.date, slot.time) != (item.date, item.time)
 
@@ -345,8 +348,8 @@ async def create_direct(
     db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(_secretary),
 ):
     org_id = current_teacher.organization_id
-    await _room(db, data.room_id, org_id)
     enrollment = await _enrollment(db, data.enrollment_id, org_id)
+    await _room(db, data.room_id, org_id, enrollment)
     created = await _create_class(db, enrollment, data, data.room_id)
     targets = recovery.add_notice(
         db, [enrollment.teacher_id], current_teacher.id, "Nueva recuperación",

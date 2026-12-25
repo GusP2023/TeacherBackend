@@ -64,7 +64,7 @@ from app.models.student import Student
 from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
 from app.models.enrollment import Enrollment, EnrollmentStatus
-from app.services import recovery
+from app.services import recovery, license_guard
 from app.services import institution, room_periods
 from sqlalchemy import delete as sql_delete
 from app.models.room_period import RoomPeriod
@@ -4336,6 +4336,7 @@ class AdminClassResponse(BaseModel):
     notes: str | None = None
     attendance_status: str | None = None
     attendance_notes: str | None = None
+    warning: str | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -4504,7 +4505,7 @@ async def admin_update_class(
     before = placed()
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(class_obj, field, value)
-    if placed()[:4] != before[:4] and class_obj.room_id is not None and class_obj.status == ClassStatus.SCHEDULED:
+    if placed()[:4] != before[:4] and class_obj.room_id is not None and class_obj.status != ClassStatus.CANCELLED:
         await _ensure_room_free_for_class(db, class_obj, current_teacher.organization_id)
     targets = [] if placed() == before else recovery.add_notice(
         db, [class_obj.teacher_id], current_teacher.id, "Cambió una clase",
@@ -4562,6 +4563,13 @@ async def admin_update_class_attendance(
     if enrollment and data.status in _LICENSE and not already:
         try:
             await license_service.ensure_license_allowed(db, enrollment)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+    warning = None
+    if already and data.status not in _LICENSE:
+        try:
+            warning = await license_guard.ensure_can_remove(db, class_obj.id)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
@@ -4623,7 +4631,8 @@ async def admin_update_class_attendance(
     if class_obj.attendance:
         await notify_data_change(class_obj.teacher_id, "attendance", "update", class_obj.attendance.id)
 
-    return _build_admin_class_response(class_obj)
+    response = _build_admin_class_response(class_obj)
+    return {**response, "warning": warning} if warning else response
 
 
 @router.delete(
@@ -4659,6 +4668,13 @@ async def admin_delete_class_attendance(
         )
 
     _LICENSE = {AttendanceStatus.LICENSE}
+
+    warning = None
+    if class_obj.attendance.status in _LICENSE:
+        try:
+            warning = await license_guard.ensure_can_remove(db, class_obj.id)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
     # Revertir crédito si corresponde
     if class_obj.attendance.status in _LICENSE and class_obj.enrollment_id:

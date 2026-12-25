@@ -7,7 +7,7 @@ from sqlalchemy import select
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.enrollment import Enrollment
 from app.models.class_model import Class, ClassStatus
-from app.services import credit_service, license_service
+from app.services import credit_service, license_service, license_guard
 from app.models.credit_transaction import CreditTransactionSource, CreditTransactionReferenceType
 from app.schemas.attendance import AttendanceCreate, AttendanceUpdate
 
@@ -145,6 +145,7 @@ async def delete(db: AsyncSession, attendance_id: int) -> bool:
 
     # Si era license, quitar el crédito otorgado y registrar transacción
     if attendance.status == AttendanceStatus.LICENSE:
+        await license_guard.ensure_can_remove(db, attendance.class_id)
 
         if class_obj:
             result = await db.execute(
@@ -231,6 +232,8 @@ async def update(
         
         # Si cambia el status relacionado con license
         if old_status != new_status:
+            if old_status == AttendanceStatus.LICENSE:
+                await license_guard.ensure_can_remove(db, attendance.class_id)
             # Obtener el enrollment_id desde la clase
             result = await db.execute(
                 select(Class).where(Class.id == attendance.class_id)
