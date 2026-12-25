@@ -15,7 +15,7 @@ from app.models.room import Room, room_instruments
 from app.models.teacher import Teacher, teacher_instruments
 from app.schemas.instrument import InstrumentResponse
 from app.schemas.institution import (
-    ApplyTemplate, InstitutionProfile, InstitutionProfileUpdate, SubjectCreate, TemplateItem,
+    ApplyTemplate, InstitutionProfile, InstitutionProfileUpdate, PriceList, SubjectCreate, TemplateItem,
 )
 from app.services import institution
 
@@ -57,6 +57,39 @@ async def get_profile(
     db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
 ):
     return await institution.get_profile(db, current_teacher.organization_id)
+
+
+DEFAULT_DISCOUNT_REASONS = ["Beca", "Familiar", "Recomendación", "Otro"]
+
+
+def _price_list(profile: dict | None) -> dict:
+    stored = profile or {}
+    return {
+        "rules": stored.get("price_list") or [],
+        "discount_reasons": stored.get("discount_reasons") or DEFAULT_DISCOUNT_REASONS,
+    }
+
+
+@router.get("/price-list", response_model=PriceList, summary="Lista de precios y motivos de descuento")
+async def get_price_list(
+    db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
+):
+    return _price_list((await _org(db, current_teacher)).profile)
+
+
+@router.put("/price-list", response_model=PriceList, summary="Guardar la lista de precios")
+async def save_price_list(
+    data: PriceList, db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(manage)
+):
+    """No toca las cuotas de quienes ya están inscritos."""
+    org = await _org(db, current_teacher)
+    org.profile = {
+        **(org.profile or {}),
+        "price_list": [rule.model_dump() for rule in data.rules],
+        "discount_reasons": data.discount_reasons,
+    }
+    await db.commit()
+    return _price_list(org.profile)
 
 
 @router.get("/pending-credits", summary="Créditos sin usar de la escuela")
@@ -119,7 +152,7 @@ async def apply_template(
         key: value for key, value in (org.profile or {}).items()
         if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "logo",
                    "charges_monthly_fee", "charges_enrollment_fee", "offers_single_classes", "max_schedules", "palette",
-                   "work_days", "recovery_needs_approval")
+                   "work_days", "recovery_needs_approval", "price_list", "discount_reasons")
     }
     org.profile = {
         **kept,

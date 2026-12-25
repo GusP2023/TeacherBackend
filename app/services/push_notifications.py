@@ -22,18 +22,22 @@ CHANNEL = "profesorsys_classes_v2"
 _running: set[asyncio.Task] = set()
 
 
-def schedule(teacher_ids) -> None:
+def schedule(teacher_ids, tag: str | None = None) -> None:
     """Lanza el envío sin esperarlo."""
     ids = list(dict.fromkeys(teacher_ids))
     if not ids:
         return
-    task = asyncio.create_task(send(ids))
+    task = asyncio.create_task(send(ids, tag))
     _running.add(task)
     task.add_done_callback(_running.discard)
 
 
-async def build_messages(db, teacher_ids: list[int]) -> list[dict]:
-    """Un mensaje por teléfono con el último aviso sin leer de su profesor."""
+async def build_messages(db, teacher_ids: list[int], tag: str | None = None) -> list[dict]:
+    """
+    Un mensaje por teléfono con el último aviso sin leer de su profesor.
+    Con `tag`, el push nuevo reemplaza al anterior del mismo asunto (Android: tag; iOS: collapseId).
+    """
+    replace = {"tag": tag, "collapseId": tag} if tag else {}
     messages: list[dict] = []
     for teacher_id in teacher_ids:
         tokens = (await db.execute(
@@ -50,7 +54,7 @@ async def build_messages(db, teacher_ids: list[int]) -> list[dict]:
             continue
         messages += [
             {"to": token, "title": notice.title, "body": notice.body, "sound": "default",
-             "priority": "high", "channelId": CHANNEL, "data": {"noticeId": notice.id}}
+             "priority": "high", "channelId": CHANNEL, "data": {"noticeId": notice.id}, **replace}
             for token in tokens
         ]
     return messages
@@ -65,10 +69,10 @@ def _post(messages: list[dict]) -> list[dict]:
         return json.load(response).get("data", [])
 
 
-async def send(teacher_ids: list[int]) -> None:
+async def send(teacher_ids: list[int], tag: str | None = None) -> None:
     try:
         async with async_session_maker() as db:
-            messages = await build_messages(db, teacher_ids)
+            messages = await build_messages(db, teacher_ids, tag)
         for start in range(0, len(messages), 100):
             batch = messages[start:start + 100]
             results = await asyncio.to_thread(_post, batch)

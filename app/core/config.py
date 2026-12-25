@@ -133,6 +133,7 @@ class Settings(BaseSettings):
     RESEND_API_KEY: str = ""
     EMAIL_FROM: str = ""      # ej: Virtuoso Suite <avisos@tudominio.com>
     PANEL_URL: str = ""       # dirección pública del panel, para los enlaces de los correos
+    APP_URL: str = "https://app.virtuososuite.online"  # app de profesores, para el correo de acceso
 
     class Config:
         """Configuración de Pydantic"""

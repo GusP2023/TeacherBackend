@@ -144,11 +144,13 @@ class StaffCreateResponse(BaseModel):
     """Respuesta de POST /admin/teachers con contraseña temporal de única visualización."""
     teacher: TeacherResponse
     temporary_password: str
+    email_sent: bool = False
 
 
 class ResetPasswordResponse(BaseModel):
     """Respuesta de POST /admin/teachers/{id}/reset-password."""
     temporary_password: str
+    email_sent: bool = False
 
 
 class ChangePasswordRequest(BaseModel):

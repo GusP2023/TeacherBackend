@@ -102,3 +102,38 @@ class TemplateItem(BaseModel):
     subjects: list[str]
     levels: list[str]
     class_duration: int
+
+
+class PriceRule(BaseModel):
+    """Precio sugerido al inscribir. Un campo en null vale para todos."""
+    instrument_id: int | None = None
+    level: str | None = Field(None, max_length=50)
+    format: Literal["individual", "group"] | None = None
+    monthly_fee: float = Field(0, ge=0, le=1_000_000)
+    enrollment_fee: float = Field(0, ge=0, le=1_000_000)
+
+
+class PriceList(BaseModel):
+    rules: list[PriceRule] = Field(default_factory=list, max_length=500)
+    discount_reasons: list[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator("discount_reasons")
+    @classmethod
+    def clean_reasons(cls, value: list[str]) -> list[str]:
+        unique: dict[str, str] = {}
+        for reason in value:
+            text = reason.strip()
+            if not text:
+                continue
+            if len(text) > 60 or ":" in text:
+                raise ValueError("Cada motivo admite hasta 60 caracteres y no puede llevar dos puntos.")
+            unique.setdefault(text.lower(), text)
+        return list(unique.values())
+
+    @model_validator(mode="after")
+    def no_repeated_rules(self):
+        keys = [(r.instrument_id, r.level, r.format) for r in self.rules]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Hay dos precios para la misma materia, nivel y modalidad.")
+        return self
+

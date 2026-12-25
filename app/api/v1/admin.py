@@ -65,7 +65,7 @@ from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
 from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.services import recovery, license_guard, lead_guard
-from app.services import institution, room_periods
+from app.services import institution, room_periods, staff_email
 from sqlalchemy import delete as sql_delete
 from app.models.room_period import RoomPeriod
 from app.models.enrollment_note import EnrollmentNote
@@ -461,10 +461,13 @@ async def create_org_staff(
     except Exception:
         pass
 
+    email_sent = await staff_email.send_temporary_password(new_teacher, temporary_password, created=True)
+
     response.headers["Cache-Control"] = "no-store"
     return StaffCreateResponse(
         teacher=teacher_response,
         temporary_password=temporary_password,
+        email_sent=email_sent,
     )
 
 
@@ -1088,8 +1091,10 @@ async def reset_teacher_password(
     except Exception:
         pass
 
+    email_sent = await staff_email.send_temporary_password(target, temporary_password, created=False)
+
     response.headers["Cache-Control"] = "no-store"
-    return ResetPasswordResponse(temporary_password=temporary_password)
+    return ResetPasswordResponse(temporary_password=temporary_password, email_sent=email_sent)
 
 
 class InstrumentsUpdate(BaseModel):
@@ -4004,7 +4009,7 @@ async def create_event(
     )
     await db.commit()
     await db.refresh(event)
-    await recovery.push(targets)
+    await recovery.push(targets, f"event-{event.id}")
     return build_event_response(event)
 
 
@@ -4229,7 +4234,7 @@ async def update_event(
 
     await db.commit()
     await db.refresh(event)
-    await recovery.push(targets)
+    await recovery.push(targets, f"event-{event.id}")
     return build_event_response(event)
 
 
@@ -4267,7 +4272,7 @@ async def delete_event(
     )
     await db.delete(event)
     await db.commit()
-    await recovery.push(targets)
+    await recovery.push(targets, f"event-{event.id}")
     return {"deleted": True, "event_id": event_id}
 
 

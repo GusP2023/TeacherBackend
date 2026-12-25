@@ -113,11 +113,11 @@ async def notify_new_schedule(db: AsyncSession, schedule, actor_id: int) -> None
     )
 
 
-async def push(teacher_ids: list[int]) -> None:
+async def push(teacher_ids: list[int], tag: str | None = None) -> None:
     """Después del commit: despierta las apps conectadas y manda el push a los teléfonos."""
     from app.api.v1.websocket import notify_data_change
     from app.services import push_notifications
 
     for teacher_id in teacher_ids:
         await notify_data_change(teacher_id, "notice", "create")
-    push_notifications.schedule(teacher_ids)
+    push_notifications.schedule(teacher_ids, tag)
