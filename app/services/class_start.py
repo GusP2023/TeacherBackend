@@ -1,4 +1,4 @@
-"""Desde qué fecha pueden generarse las clases de una inscripción nueva."""
+"""Desde qué fecha pueden generarse las clases de una inscripción nueva. La fecha la elige siempre la persona."""
 from datetime import date
 
 from sqlalchemy import select
@@ -14,8 +14,6 @@ async def open_year(db: AsyncSession, organization_id: int) -> AcademicYear | No
     ))).scalars().first()
 
 
-def window(year: AcademicYear | None, today: date) -> tuple[date, date]:
-    """(mínima, por defecto). Nunca antes de la gestión abierta; sin gestión abierta, nunca antes de hoy."""
-    if year is None:
-        return today, today
-    return year.start_date, max(year.start_date, today)
+def earliest(year: AcademicYear | None, today: date) -> date:
+    """Nunca antes de la gestión abierta; sin gestión abierta, nunca antes de hoy."""
+    return year.start_date if year else today

@@ -47,7 +47,7 @@ from app.schemas.suspension import (
     SuspendEnrollmentRequest,
     ReactivateEnrollmentRequest,
 )
-from app.jobs.class_generator import generate_classes_for_enrollment
+from app.jobs.class_generator import generate_classes_for_enrollment, months_to_cover
 from app.models.schedule import Schedule
 from app.models.enrollment import EnrollmentStatus
 # pyrefly: ignore [missing-import]
@@ -419,7 +419,7 @@ async def update_enrollment(
         gen_result = await generate_classes_for_enrollment(
             db,
             enrollment_id,
-            months_ahead=2,
+            months_ahead=months_to_cover(new_enrolled_date),
             from_date=new_enrolled_date,
         )
         print(f"✅ [UpdateEnrollment] Clases generadas tras cambio de fecha: {gen_result.get('created', 0)}")

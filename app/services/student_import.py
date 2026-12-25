@@ -260,7 +260,8 @@ async def _row(db, org_id: int, row: dict, emails: dict, preview: bool, today: d
     cell = {key: str(value or "").strip() for key, value in row.items()}
     get = lambda key: cell.get(key, "")  # noqa: E731
     for key, label in (("student", "Alumno"), ("subject", "Materia"), ("teacher", "Profesor"),
-                       ("day1", "Día 1"), ("time1", "Hora 1")):
+                       ("day1", "Día 1"), ("time1", "Hora 1"),
+                       ("start", "Inicio de clases con este horario")):
         if not get(key):
             raise RowError(f"Falta «{label}».")
     if max(len(get("student")), len(get("subject")), len(get("teacher")), len(get("room"))) > 100:
@@ -277,8 +278,8 @@ async def _row(db, org_id: int, row: dict, emails: dict, preview: bool, today: d
     class_format = "group" if kind.startswith("grup") else "individual"
 
     notes: list[str] = []
-    minimum, default = class_start.window(await class_start.open_year(db, org_id), today)
-    start = parse_date(get("start"), "Inicio de clases") if get("start") else default
+    minimum = class_start.earliest(await class_start.open_year(db, org_id), today)
+    start = parse_date(get("start"), "Inicio de clases")
     if start < minimum:
         raise RowError(
             f"Inicio de clases: no puede ser anterior al {minimum:%d/%m/%Y}. La antigüedad va en «Alumno desde»."

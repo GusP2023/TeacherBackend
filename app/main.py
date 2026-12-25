@@ -51,6 +51,7 @@ from app.core.security import should_refresh_token, refresh_access_token
 from app.api.v1.recovery import router as recovery_router, admin_router as recovery_admin_router
 from app.api.v1.tuition import router as tuition_router
 from app.api.v1.notifications import router as notifications_router
+from app.api.v1.tours import router as tours_router
 from app.api.v1 import (
     auth_router,
     admin_router,
@@ -335,6 +336,7 @@ app.include_router(recovery_router,    prefix=f"{settings.API_V1_PREFIX}",      
 app.include_router(recovery_admin_router, prefix=f"{settings.API_V1_PREFIX}/admin", tags=["Recoveries"])
 app.include_router(tuition_router,     prefix=f"{settings.API_V1_PREFIX}/tuition",  tags=["Tuition"])
 app.include_router(notifications_router, prefix=f"{settings.API_V1_PREFIX}/notifications", tags=["Notifications"])
+app.include_router(tours_router,       prefix=f"{settings.API_V1_PREFIX}/tours",        tags=["Tours"])
 app.include_router(batch_router,       prefix=f"{settings.API_V1_PREFIX}/batch",        tags=["Batch"])
 app.include_router(notes_router,       prefix=f"{settings.API_V1_PREFIX}/notes",        tags=["Notes"])
 

@@ -22,7 +22,7 @@ from app.models.class_model import ClassFormat, Class, ClassType, ClassStatus
 from app.models.student import Student
 from app.schemas.schedule import ScheduleCreate, ScheduleUpdate
 from app.core.config import settings
-from app.jobs.class_generator import generate_classes_for_enrollment, _generate_classes_for_schedule
+from app.jobs.class_generator import generate_classes_for_enrollment, _generate_classes_for_schedule, months_to_cover
 
 logger = logging.getLogger(__name__)
 
@@ -440,13 +440,10 @@ async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
     # 🔥 GENERAR CLASES AUTOMÁTICAMENTE (mes actual + 2 meses siguientes)
     logger.info(f"Generando clases automáticas para enrollment {schedule_data.enrollment_id}...")
     try:
-        # Con inicio pasado se llega igual hasta dos meses después del actual, sin huecos
-        today = date.today()
-        elapsed = (today.year - schedule.valid_from.year) * 12 + today.month - schedule.valid_from.month
         stats = await generate_classes_for_enrollment(
             db,
             schedule_data.enrollment_id,
-            months_ahead=2 + max(0, elapsed),
+            months_ahead=months_to_cover(schedule.valid_from),
             from_date=schedule.valid_from
         )
         logger.info(f"Clases generadas: {stats}")

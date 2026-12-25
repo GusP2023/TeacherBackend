@@ -94,7 +94,7 @@ async def save_price_list(
     return _price_list(org.profile)
 
 
-@router.get("/class-start", summary="Fechas de inicio de clases para una inscripción nueva")
+@router.get("/class-start", summary="Fecha mínima de inicio de clases para una inscripción nueva")
 async def get_class_start(
     db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
 ):
@@ -103,9 +103,11 @@ async def get_class_start(
         await class_start.open_year(db, current_teacher.organization_id)
         if current_teacher.organization_id is not None else None
     )
-    minimum, default = class_start.window(year, date.today())
     settings = (year.settings or {}) if year else {}
-    return {"minimum": minimum, "default": default, "annual_fee": float(settings.get("annual_fee_amount") or 0)}
+    return {
+        "minimum": class_start.earliest(year, date.today()),
+        "annual_fee": float(settings.get("annual_fee_amount") or 0),
+    }
 
 
 @router.get("/pending-credits", summary="Créditos sin usar de la escuela")

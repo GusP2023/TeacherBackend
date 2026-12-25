@@ -85,6 +85,12 @@ def add_months(d: date, months: int) -> date:
             return date(new_year, new_month, 31)
 
 
+def months_to_cover(from_date: date) -> int:
+    """months_ahead para que un inicio pasado llegue igual a dos meses después del actual, sin huecos."""
+    today = date.today()
+    return 2 + max(0, (today.year - from_date.year) * 12 + today.month - from_date.month)
+
+
 # ============================================
 # GENERACIÓN PARA UN ENROLLMENT (ONBOARDING)
 # ============================================

@@ -402,7 +402,7 @@ async def reactivate_enrollment(
         }
     """
     from app.models.suspension_history import SuspensionHistory
-    from app.jobs.class_generator import generate_classes_for_enrollment
+    from app.jobs.class_generator import generate_classes_for_enrollment, months_to_cover
 
     # Obtener enrollment
     result = await db.execute(
@@ -522,7 +522,7 @@ async def reactivate_enrollment(
     gen_result = await generate_classes_for_enrollment(
         db=db,
         enrollment_id=enrollment_id,
-        months_ahead=2,
+        months_ahead=months_to_cover(reactivate_from),
         from_date=reactivate_from
     )
     classes_generated = gen_result.get("created", 0)

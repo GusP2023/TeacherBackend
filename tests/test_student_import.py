@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 import test_academic_calendar as base
 
+from app.jobs.class_generator import months_to_cover
 from app.models import Class, Enrollment, Instrument, Student, Teacher
 from app.models.academic import AcademicYear, AcademicYearStatus
 from app.models.billing_period import BillingPeriod
@@ -22,7 +23,8 @@ TODAY = date.today()
 
 def row(**values):
     return {"student": "Luis Gómez", "subject": "Guitarra", "teacher": "Marta Ruiz",
-            "day1": "martes", "time1": "16:00", **values}
+            "day1": "martes", "time1": "16:00",
+            "start": f"{TODAY:%d/%m/%Y}", **values}
 
 
 class ImportTests(base.CalendarTests):
@@ -128,11 +130,29 @@ class ImportTests(base.CalendarTests):
         months = [c.period_month for c in self.s.execute(select(BillingPeriod)).scalars()]
         self.assertEqual(months, [TODAY.month])
 
+    async def test_future_start_bills_from_that_month(self) -> None:
+        start = (TODAY.replace(day=1) + timedelta(days=40)).replace(day=5)
+        report = await self._load([row(fee="200", enrollment_fee="50", start=f"{start:%d/%m/%Y}")])
+        self.assertTrue(report["rows"][0]["ok"], report["rows"][0]["error"])
+        charges = sorted((c.charge_type, c.period_month, c.due_date) for c in self.s.execute(select(BillingPeriod)).scalars())
+        self.assertEqual(charges, [("cuota", start.month, start), ("matricula", None, start)])
+        self.assertGreaterEqual(min(c.date for c in self.s.execute(select(Class)).scalars()
+                                    if c.enrollment_id != self.enrollment.id), start)
+
+    async def test_start_is_mandatory(self) -> None:
+        report = await self._load([row(start="")])
+        self.assertIn("Inicio de clases", report["rows"][0]["error"])
+
     async def test_start_before_open_year_is_rejected(self) -> None:
         self._open_year(TODAY - timedelta(days=10))
         old = TODAY - timedelta(days=400)
         report = await self._load([row(start=f"{old:%d/%m/%Y}")])
         self.assertIn("anterior", report["rows"][0]["error"])
+
+    def test_past_dates_reach_two_months_ahead(self) -> None:
+        self.assertEqual(months_to_cover(TODAY), 2)
+        self.assertEqual(months_to_cover(TODAY + timedelta(days=60)), 2)
+        self.assertEqual(months_to_cover(TODAY.replace(year=TODAY.year - 1, day=1)), 14)
 
     def test_parsers(self) -> None:
         self.assertEqual(S.parse_debts("enero, febrero y nov", (2027, 3)), [(2026, 11), (2027, 1), (2027, 2)])
