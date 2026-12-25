@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
-from app.services import institution
+from app.services import institution, recovery
 from app.crud import enrollment, student, instrument
 from app.models.teacher import Teacher
 from app.models.enrollment import Enrollment
@@ -784,6 +784,11 @@ async def reactivate_enrollment_put(
                 detail="No se devolvió el enrollment reactivado"
             )
         await notify_data_change(reactivated_enrollment.teacher_id, "enrollment", "reactivate", reactivated_enrollment.id)
+        await recovery.notify_schedule(
+            db, reactivated_enrollment.teacher_id, current_teacher.id, reactivated_enrollment.id,
+            "Volvió un alumno a tu horario",
+            ", ".join(recovery.slot_text(s.day, s.time) for s in data.schedules) + f", desde el {data.reactivate_from:%d/%m}",
+        )
         return {
             "id": reactivated_enrollment.id,
             "status": reactivated_enrollment.status.value,

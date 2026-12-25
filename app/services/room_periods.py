@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.models.attendance import AttendanceStatus
 from app.models.class_model import Class, ClassStatus
 from app.models.enrollment import Enrollment
 from app.models.room import Room
@@ -103,6 +104,7 @@ class Occupancy:
         self.periods, self.outages = periods, outages
         self.subjects: dict[int, set[int]] = subjects or {}  # sala -> materias (vacío = todas)
         self.reserved: list[tuple[int, date, int, int, str]] = []  # elegidas en la misma operación
+        self.freed: set[tuple[int, date]] = set()  # (horario, fecha) con licencia: ese día no ocupa sala
 
     @classmethod
     async def load(cls, db: AsyncSession, organization_id: int, start: date, end: date | None) -> "Occupancy":
@@ -114,7 +116,8 @@ class Occupancy:
             .where(Teacher.organization_id == organization_id, Schedule.active == True)  # noqa: E712
         )).scalars().all()
         classes = (await db.execute(
-            select(Class).options(selectinload(Class.teacher), selectinload(Class.enrollment).selectinload(Enrollment.student))
+            select(Class).options(selectinload(Class.teacher), selectinload(Class.attendance),
+                                  selectinload(Class.enrollment).selectinload(Enrollment.student))
             .join(Teacher, Teacher.id == Class.teacher_id)
             .where(
                 Teacher.organization_id == organization_id, Class.status == ClassStatus.SCHEDULED,
@@ -131,7 +134,10 @@ class Occupancy:
             select(Room).options(selectinload(Room.instruments)).where(Room.organization_id == organization_id)
         )).scalars().all()
         subjects = {room.id: {i.id for i in room.instruments} for room in rooms}
-        return cls(list(schedules), list(classes), list(periods), list(outages), subjects)
+        licensed = [c for c in classes if c.attendance and c.attendance.status == AttendanceStatus.LICENSE]
+        found = cls(list(schedules), [c for c in classes if c not in licensed], list(periods), list(outages), subjects)
+        found.freed = {(c.schedule_id, c.date) for c in licensed if c.schedule_id}
+        return found
 
     def room_for(self, schedule: Schedule, day: date) -> int | None:
         return effective_room(schedule, day, self.periods, self.outages)
@@ -149,7 +155,7 @@ class Occupancy:
                 if r_room == room_id and r_day == day and r_start < end and r_end > start and r_group != group:
                     return f"Elegida para otra clase el {day:%d/%m/%Y}"
             for other in self.schedules:
-                if other.id in ignore_schedules or day not in occurrences(other, day, day):
+                if other.id in ignore_schedules or (other.id, day) in self.freed or day not in occurrences(other, day, day):
                     continue
                 o_start, o_end = _minutes(other)
                 if o_start < end and o_end > start and self._group_key(other) != group and self.room_for(other, day) == room_id:

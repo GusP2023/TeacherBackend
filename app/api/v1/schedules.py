@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from datetime import date, time as time_module
 from typing import Optional
 
-from app.services import schedule_rules
+from app.services import recovery, schedule_rules
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
 from app.core.access_scope import ensure_teacher_access
@@ -328,6 +328,7 @@ async def create_schedule(
         )
 
     await notify_data_change(new_schedule.teacher_id, "schedule", "create", new_schedule.id)
+    await recovery.notify_new_schedule(db, new_schedule, current_teacher.id)
     return new_schedule
 
 
@@ -459,6 +460,10 @@ async def update_schedule(
         detail="No tienes permiso para actualizar este horario",
     )
     
+    def slot() -> tuple:
+        return tuple(getattr(schedule_obj, name, None) for name in ("day", "time", "duration"))
+
+    before = slot()
     # Actualizar (con validación de conflictos si cambia día/hora/duración)
     try:
         updated_schedule = await schedule.update(db, schedule_id, schedule_data)
@@ -471,6 +476,12 @@ async def update_schedule(
         )
 
     await notify_data_change(updated_schedule.teacher_id, "schedule", "update", updated_schedule.id)
+    if slot() != before:
+        await recovery.notify_schedule(
+            db, updated_schedule.teacher_id, current_teacher.id, updated_schedule.enrollment_id,
+            "Cambió un horario fijo",
+            f"era {recovery.slot_text(before[0], before[1])}, queda {recovery.slot_text(updated_schedule.day, updated_schedule.time)}",
+        )
     return updated_schedule
 
 
@@ -525,6 +536,7 @@ async def remove_schedule_with_date(
     #     )
     
     teacher_id = schedule_obj.teacher_id
+    enrollment_id, old_slot = schedule_obj.enrollment_id, recovery.slot_text(schedule_obj.day, schedule_obj.time)
 
     # Ejecutar eliminación
     try:
@@ -534,6 +546,10 @@ async def remove_schedule_with_date(
             remove_from=data.remove_from
         )
         await notify_data_change(teacher_id, "schedule", "remove", result["schedule_id"])
+        await recovery.notify_schedule(
+            db, teacher_id, current_teacher.id, enrollment_id, "Se quitó un horario fijo",
+            f"{old_slot}, desde el {data.remove_from:%d/%m}",
+        )
         
         return {
             "schedule_id": result["schedule_id"],
@@ -593,6 +609,7 @@ async def reactivate_schedule_endpoint(
     )
 
     teacher_id = schedule_obj.teacher_id
+    enrollment_id, old_slot = schedule_obj.enrollment_id, recovery.slot_text(schedule_obj.day, schedule_obj.time)
 
     try:
         result = await reactivate_schedule(
@@ -601,6 +618,10 @@ async def reactivate_schedule_endpoint(
             valid_from=data.valid_from
         )
         await notify_data_change(teacher_id, "schedule", "reactivate", result["new_schedule_id"])
+        await recovery.notify_schedule(
+            db, teacher_id, current_teacher.id, enrollment_id, "Volvió un horario fijo",
+            f"{old_slot}, desde el {data.valid_from:%d/%m}",
+        )
 
         return ReactivateScheduleResponse(
             old_schedule_id=result["old_schedule_id"],
@@ -683,6 +704,7 @@ async def change_schedule_endpoint(
         )
 
     teacher_id = schedule_obj.teacher_id
+    enrollment_id, old_slot = schedule_obj.enrollment_id, recovery.slot_text(schedule_obj.day, schedule_obj.time)
 
     # Ejecutar cambio atómico
     try:
@@ -696,6 +718,10 @@ async def change_schedule_endpoint(
 
         # Notify teacher about schedule change (new schedule created)
         await notify_data_change(teacher_id, "schedule", "change", result["new_schedule_id"])
+        await recovery.notify_schedule(
+            db, teacher_id, current_teacher.id, enrollment_id, "Cambió un horario fijo",
+            f"era {old_slot}, queda {recovery.slot_text(data.new_day, data.new_time)} desde el {data.change_from:%d/%m}",
+        )
 
         return ChangeScheduleResponse(
             old_schedule_id=result["old_schedule_id"],

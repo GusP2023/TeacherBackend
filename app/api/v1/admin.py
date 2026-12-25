@@ -3797,6 +3797,8 @@ async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | Non
 
     found: dict[str, str] = {}  # mensaje -> tipo, sin repetidos
     allowed: set[str] = set()   # avisan pero dejan guardar
+    # Solo al encargado no se lo puede tener en dos lugares; los demás participantes solo reciben aviso
+    lead_id = getattr(event, "lead_teacher_id", None)
 
     events = await db.execute(
         select(Event).options(selectinload(Event.room))
@@ -3810,16 +3812,22 @@ async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | Non
         if event.room_id is not None and other.room_id == event.room_id:
             found[f"{room_of(other)} ya está ocupada {hours} por {what}."] = "room"
         for t in other.teachers:
-            if t.id in teacher_ids:
-                found[f"{t.name} no puede estar en dos lugares a la vez: {hours} ya está en "
+            if t.id not in teacher_ids:
+                continue
+            if t.id == lead_id and getattr(other, "lead_teacher_id", None) == t.id:
+                found[f"{t.name} no puede estar en dos lugares a la vez: {hours} ya es el encargado de "
                       f"{what}{place(other)}."] = "teacher"
+            else:
+                message = f"{t.name} también está {hours} en {what}{place(other)}. Se puede guardar igual."
+                found[message] = "teacher"
+                allowed.add(message)
         for s in other.students:
             if s.id in student_ids:
                 found[f"{s.name} ya está {hours} en {what}{place(other)}."] = "student"
 
     classes = await db.execute(
         select(Class)
-        .options(selectinload(Class.teacher), selectinload(Class.schedule),
+        .options(selectinload(Class.teacher), selectinload(Class.schedule), selectinload(Class.attendance),
                  selectinload(Class.enrollment).selectinload(Enrollment.student))
         .join(Teacher, Teacher.id == Class.teacher_id)
         .where(Teacher.organization_id == event.organization_id, Class.date == event.date,
@@ -3827,7 +3835,9 @@ async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | Non
         .order_by(Class.time)
     )
     for cls in classes.scalars().all():
-        if not overlaps(cls.time, cls.duration):
+        # Con licencia el alumno no viene: profesor, sala y alumno quedan libres
+        attendance = getattr(cls, "attendance", None)
+        if not overlaps(cls.time, cls.duration) or (attendance and attendance.status == AttendanceStatus.LICENSE):
             continue
         hours = _hours(cls.time, cls.duration)
         student = cls.enrollment.student if cls.enrollment else None
@@ -3838,7 +3848,10 @@ async def _event_conflict_details(db: AsyncSession, event, exclude_id: int | Non
         if event.room_id is not None and room_id == event.room_id:
             found[f"{room_of(source)} ya está ocupada {hours} por la clase de {who} "
                   f"(con {cls.teacher.name})."] = "room"
-        if cls.teacher_id in teacher_ids:
+        if cls.teacher_id in teacher_ids and cls.teacher_id == lead_id:
+            found[f"{cls.teacher.name} es el encargado del evento y {hours} tiene clase con {who}{place(source)}. "
+                  f"Elegí otro horario u otro encargado."] = "teacher"
+        elif cls.teacher_id in teacher_ids:
             # Puede salir un momento de su clase (ej. ver un ensayo): se avisa, no se bloquea
             message = f"{cls.teacher.name} también tiene clase {hours} con {who}{place(source)}. Se puede guardar igual."
             found[message] = "teacher"
@@ -3883,6 +3896,7 @@ class EventCheck(BaseModel):
     room_id: int | None = None
     teacher_ids: list[int] = Field(default_factory=list)
     student_ids: list[int] = Field(default_factory=list)
+    lead_teacher_id: int | None = None
 
 
 @router.post("/events/check", summary="Avisar choques de un evento antes de guardarlo")
@@ -3897,7 +3911,7 @@ async def check_event(
         return {"conflicts": [], "details": []}
     draft = SimpleNamespace(
         organization_id=org_id, date=data.date, time_start=data.time_start, duration=data.duration,
-        room_id=data.room_id,
+        room_id=data.room_id, lead_teacher_id=data.lead_teacher_id,
         teachers=await _load_teachers_for_organization(db, data.teacher_ids, org_id),
         students=await _load_students_for_organization(db, data.student_ids, org_id),
     )
@@ -4108,6 +4122,7 @@ async def update_event(
 
     data_dict = data.model_dump(exclude_unset=True)
     before = _event_slot(event)
+    old_lead = event.lead_teacher_id
     old_title = event.title
 
     if "event_type" in data_dict and data.event_type is not None:
@@ -4185,7 +4200,7 @@ async def update_event(
         )
 
     # Cambiar solo el título o las notas no revisa choques (puede haber eventos viejos superpuestos)
-    if _event_slot(event) != before:
+    if _event_slot(event) != before or event.lead_teacher_id != old_lead:
         await _ensure_no_event_clash(db, event, exclude_id=event.id)
 
     targets: list[int] = []

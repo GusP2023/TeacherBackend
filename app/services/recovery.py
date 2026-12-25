@@ -1,6 +1,7 @@
 """
 Quién puede crear una recuperación directamente, cuántos créditos hay reservados y avisos al profesor.
 """
+import logging
 from datetime import date, time
 
 from sqlalchemy import delete, func, select
@@ -8,8 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.access_scope import has_org_scope
 from app.core.permissions import resolve_permissions
+from app.models.enrollment import Enrollment
 from app.models.recovery import RecoveryRequest, TeacherNotice
+from app.models.student import Student
 from app.services import institution, subscriptions
+
+logger = logging.getLogger(__name__)
 
 APPROVE_PERMISSION = "students.edit_schedule"
 
@@ -68,6 +73,44 @@ async def supersede_event_notices(db: AsyncSession, teacher_ids, title: str, old
         .returning(TeacherNotice.teacher_id, TeacherNotice.title)
     )).all()
     return {teacher_id for teacher_id, found in rows if found.startswith("Nuevo evento")}
+
+
+WEEKDAYS = {"monday": "lunes", "tuesday": "martes", "wednesday": "miércoles", "thursday": "jueves",
+            "friday": "viernes", "saturday": "sábado", "sunday": "domingo"}
+
+
+def slot_text(day_name, at: time | str) -> str:
+    key = str(getattr(day_name, "value", day_name)).lower()
+    hour = at[:5] if isinstance(at, str) else f"{at:%H:%M}"
+    return f"{WEEKDAYS.get(key, key)} a las {hour}"
+
+
+async def notify_schedule(
+    db: AsyncSession, teacher_id: int, actor_id: int, enrollment_id: int, title: str, detail: str
+) -> None:
+    """Avisa al profesor que otra persona tocó un horario fijo. Va después del commit y nunca lo rompe."""
+    if teacher_id == actor_id:
+        return
+    try:
+        name = (await db.execute(
+            select(Student.name).join(Enrollment, Enrollment.student_id == Student.id)
+            .where(Enrollment.id == enrollment_id)
+        )).scalar_one_or_none()
+        targets = add_notice(db, [teacher_id], actor_id, title, f"{name or 'Alumno'}: {detail}.")
+        await db.commit()
+        await push(targets)
+    except Exception as e:
+        await db.rollback()
+        logger.warning(f"[Avisos] No se pudo avisar el cambio de horario: {e}")
+
+
+async def notify_new_schedule(db: AsyncSession, schedule, actor_id: int) -> None:
+    if schedule.teacher_id == actor_id or getattr(schedule, "enrollment_id", None) is None:
+        return
+    await notify_schedule(
+        db, schedule.teacher_id, actor_id, schedule.enrollment_id,
+        "Nuevo horario fijo", slot_text(schedule.day, schedule.time),
+    )
 
 
 async def push(teacher_ids: list[int]) -> None:

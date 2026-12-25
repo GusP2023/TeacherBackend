@@ -168,14 +168,14 @@ async def my_requests(db: AsyncSession = Depends(get_db), current_teacher: Teach
     return [_out(item, enrollment) for item, enrollment in rows]
 
 
-@router.delete("/recovery-requests/{request_id}", summary="Retirar un pedido pendiente")
+@router.delete("/recovery-requests/{request_id}", summary="Retirar un pedido pendiente o descartar uno rechazado")
 async def withdraw_request(
     request_id: int, db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
 ):
     result = await db.execute(
         update(RecoveryRequest)
         .where(RecoveryRequest.id == request_id, RecoveryRequest.teacher_id == current_teacher.id,
-               RecoveryRequest.status == "pending")
+               RecoveryRequest.status.in_(("pending", "rejected")))
         .values(status="withdrawn", resolved_at=_now())
     )
     if not result.rowcount:

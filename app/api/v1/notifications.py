@@ -1,4 +1,6 @@
 """Registro de teléfonos para las notificaciones push."""
+import logging
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
@@ -10,6 +12,7 @@ from app.models.push_token import PushToken
 from app.models.teacher import Teacher
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 class Device(BaseModel):
@@ -28,6 +31,17 @@ async def register_device(
         # El teléfono pasó a otra cuenta: deja de recibir lo de la anterior
         device.teacher_id, device.platform = current_teacher.id, data.platform
     await db.commit()
+    logger.info(f"[Push] Teléfono registrado: profesor {current_teacher.id}")
+    return {"ok": True}
+
+
+class Failure(BaseModel):
+    reason: str = Field(..., max_length=500)
+
+
+@router.post("/push-error", summary="La app no pudo registrar el teléfono")
+async def report_failure(data: Failure, current_teacher: Teacher = Depends(get_current_teacher)):
+    logger.warning(f"[Push] Profesor {current_teacher.id} sin registrar: {data.reason!r}")
     return {"ok": True}
 
 

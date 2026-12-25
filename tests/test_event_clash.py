@@ -30,9 +30,11 @@ def lesson(room=None, teacher=5, student=9, at=time(16, 0)):
 
 
 class EventClashTests(unittest.IsolatedAsyncioTestCase):
-    async def test_same_teacher_overlapping_is_rejected(self):
+    async def test_lead_of_both_overlapping_is_rejected(self):
+        other, new = event(1, teachers=[5]), event(None, at=time(16, 30), teachers=[5])
+        other.lead_teacher_id = new.lead_teacher_id = 5
         with self.assertRaises(HTTPException) as error:
-            await _ensure_no_event_clash(db_with(event(1, teachers=[5])), event(None, at=time(16, 30), teachers=[5]))
+            await _ensure_no_event_clash(db_with(other), new)
         self.assertEqual(error.exception.status_code, 409)
         self.assertIn("Profe 5", error.exception.detail)
 
