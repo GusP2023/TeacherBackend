@@ -30,6 +30,7 @@ class StudentBase(BaseModel):
     birthdate: date | None = None
     tutor_name: str | None = None
     notes: str | None = None
+    member_since: date | None = None
 
 
 class StudentCreate(StudentBase):
@@ -65,6 +66,7 @@ class StudentUpdate(BaseModel):
     birthdate: date | None = None
     tutor_name: str | None = None
     notes: str | None = None
+    member_since: date | None = None
 
 
 class StudentResponse(StudentBase):

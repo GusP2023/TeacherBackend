@@ -72,6 +72,7 @@ from app.api.v1 import (
     room_periods_router,
     office_router,
 )
+from app.api.v1.student_import import router as student_import_router
 
 # ========================================
 # IMPORTAR MODELOS (IMPORTANTE)
@@ -316,6 +317,7 @@ app.include_router(auth_router,        prefix=f"{settings.API_V1_PREFIX}/auth", 
 app.include_router(admin_router,       prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Admin"])
 app.include_router(institution_router, prefix=f"{settings.API_V1_PREFIX}/institution",  tags=["Institution"])
 app.include_router(room_periods_router, prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Rooms"])
+app.include_router(student_import_router, prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Students"])
 app.include_router(academic_router,    prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Academic"])
 app.include_router(office_router,      prefix=f"{settings.API_V1_PREFIX}/admin",        tags=["Office"])
 app.include_router(superadmin_router,  prefix=f"{settings.API_V1_PREFIX}/superadmin",   tags=["Superadmin"])

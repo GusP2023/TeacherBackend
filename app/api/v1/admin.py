@@ -552,6 +552,7 @@ async def list_org_students(
             phone=student.phone,
             email=student.email,
             birthdate=student.birthdate,
+            member_since=student.member_since,
             notes=student.notes,
             sync_id=str(student.sync_id) if student.sync_id is not None else None,
             active=enrollment_stats.get(student.id, {"count": 0})["count"] > 0,

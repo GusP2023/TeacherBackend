@@ -140,6 +140,12 @@ class Student(Base, TimestampMixin):
         nullable=True,
         comment="Nombre del tutor o apoderado del alumno"
     )
+
+    member_since: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True,
+        comment="Alumno de la escuela desde (solo informativo; puede ser anterior a la app)"
+    )
     
     # ========================================
     # SINCRONIZACIÓN FUTURA

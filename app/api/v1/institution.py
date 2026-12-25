@@ -1,4 +1,6 @@
 """Perfil de la institución, plantillas por tipo y materias propias."""
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
@@ -17,7 +19,7 @@ from app.schemas.instrument import InstrumentResponse
 from app.schemas.institution import (
     ApplyTemplate, InstitutionProfile, InstitutionProfileUpdate, PriceList, SubjectCreate, TemplateItem,
 )
-from app.services import institution
+from app.services import class_start, institution
 
 router = APIRouter()
 manage = require_permission("org.manage_organization")
@@ -90,6 +92,20 @@ async def save_price_list(
     }
     await db.commit()
     return _price_list(org.profile)
+
+
+@router.get("/class-start", summary="Fechas de inicio de clases para una inscripción nueva")
+async def get_class_start(
+    db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
+):
+    """Para quien inscribe aunque no administre gestiones. annual_fee es la matrícula general."""
+    year = (
+        await class_start.open_year(db, current_teacher.organization_id)
+        if current_teacher.organization_id is not None else None
+    )
+    minimum, default = class_start.window(year, date.today())
+    settings = (year.settings or {}) if year else {}
+    return {"minimum": minimum, "default": default, "annual_fee": float(settings.get("annual_fee_amount") or 0)}
 
 
 @router.get("/pending-credits", summary="Créditos sin usar de la escuela")
