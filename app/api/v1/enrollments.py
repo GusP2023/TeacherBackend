@@ -12,7 +12,7 @@ Endpoints completos para gestionar inscripciones incluyendo:
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 # pyrefly: ignore [missing-import]
 from sqlalchemy.ext.asyncio import AsyncSession
-from datetime import date
+from datetime import date, time
 from typing import Optional
 import re
 # pyrefly: ignore [missing-import]
@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
-from app.services import institution, recovery
+from app.services import institution, lead_guard, recovery
 from app.crud import enrollment, student, instrument
 from app.models.teacher import Teacher
 from app.models.enrollment import Enrollment
@@ -1006,6 +1006,12 @@ async def add_partial_recovery(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Ya existe una sesión parcial idéntica"
             )
+
+    leading = await lead_guard.lead_conflict(
+        db, enrollment_obj.teacher_id, date.fromisoformat(date_str), time.fromisoformat(time_str), minutes
+    )
+    if leading:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=leading)
 
     success = await enrollment.add_partial_session(
         db,

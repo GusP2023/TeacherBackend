@@ -64,7 +64,7 @@ from app.models.student import Student
 from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
 from app.models.enrollment import Enrollment, EnrollmentStatus
-from app.services import recovery, license_guard
+from app.services import recovery, license_guard, lead_guard
 from app.services import institution, room_periods
 from sqlalchemy import delete as sql_delete
 from app.models.room_period import RoomPeriod
@@ -4205,7 +4205,8 @@ async def update_event(
 
     targets: list[int] = []
     now_ids = {t.id for t in event.teachers}
-    if _event_slot(event) != before:
+    # Sumar o quitar participantes no le cambia nada a los que ya estaban: no se les vuelve a avisar
+    if _event_slot(event)[:4] != before[:4]:
         stayed = [t for t in now_ids if t in before[4]]
         # Un solo aviso por evento: si todavía no leyó que era nuevo, sigue siendo "Nuevo"
         unseen = await recovery.supersede_event_notices(db, stayed, old_title, recovery.when(before[0], before[1]))
@@ -4505,6 +4506,13 @@ async def admin_update_class(
     before = placed()
     for field, value in data.model_dump(exclude_unset=True).items():
         setattr(class_obj, field, value)
+    if placed()[:3] != before[:3] and class_obj.status != ClassStatus.CANCELLED:
+        try:
+            await lead_guard.ensure_not_leading(
+                db, class_obj.teacher_id, class_obj.date, class_obj.time, class_obj.duration
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     if placed()[:4] != before[:4] and class_obj.room_id is not None and class_obj.status != ClassStatus.CANCELLED:
         await _ensure_room_free_for_class(db, class_obj, current_teacher.organization_id)
     targets = [] if placed() == before else recovery.add_notice(

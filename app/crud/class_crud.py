@@ -10,6 +10,7 @@ from datetime import datetime, date
 from app.models.class_model import Class, ClassStatus, ClassType
 from app.models.enrollment import Enrollment
 from app.services import credit_service
+from app.services import lead_guard
 from app.models.credit_transaction import CreditTransactionSource, CreditTransactionReferenceType
 from app.schemas.class_schema import ClassCreate, ClassUpdate
 
@@ -290,6 +291,10 @@ async def create_recovery(
     # iniciales de una inscripción no tienen registro de origen y se consumen sin vincular.
     credit_to_consume = available_credits[0] if available_credits else None
 
+    await lead_guard.ensure_not_leading(
+        db, class_data.teacher_id, class_data.date, class_data.time, class_data.duration
+    )
+
     # Crear la clase de recuperación
     class_dict = class_data.model_dump()
     class_dict['type'] = ClassType.RECOVERY  # Forzar type='recovery'
@@ -364,6 +369,14 @@ async def update(
     # Bloquear cambio de type
     if 'type' in update_data:
         raise ValueError("No se puede cambiar el tipo de clase. Para crear recuperaciones usar create_recovery()")
+
+    moved = [name for name in ("date", "time", "duration") if name in update_data
+             and update_data[name] != getattr(class_obj, name)]
+    if moved:
+        await lead_guard.ensure_not_leading(
+            db, class_obj.teacher_id, update_data.get("date") or class_obj.date,
+            update_data.get("time") or class_obj.time, update_data.get("duration") or class_obj.duration,
+        )
     
     for field, value in update_data.items():
         setattr(class_obj, field, value)

@@ -21,7 +21,7 @@ from app.models.recovery import RecoveryRequest, TeacherNotice
 from app.models.room import Room
 from app.models.teacher import Teacher
 from app.schemas.class_schema import ClassCreate
-from app.services import recovery, room_periods
+from app.services import lead_guard, recovery, room_periods
 from app.services.academic_calendar import load_calendar
 
 router = APIRouter()          # profesor
@@ -118,7 +118,13 @@ async def _warnings(
         organization_id=org_id, date=slot.date, time_start=slot.time, duration=slot.duration, room_id=room_id,
         teachers=[enrollment.teacher], students=[enrollment.student],
     )
-    return found + await _event_conflicts(db, draft)
+    conflicts = await _event_conflicts(db, draft)
+    leading = await lead_guard.lead_conflict(db, enrollment.teacher_id, slot.date, slot.time, slot.duration)
+    if leading:
+        # Ese evento no permite guardar: no decir además que "se puede guardar igual"
+        conflicts = [leading] + [c for c in conflicts
+                                 if not (c.startswith(f"{enrollment.teacher.name} también está") and "el evento" in c)]
+    return found + conflicts
 
 
 # ── Profesor ─────────────────────────────────────────────────────────────────
@@ -143,6 +149,10 @@ async def create_request(
     )).scalars().first()
     if existing:
         return _out(existing, enrollment)
+
+    leading = await lead_guard.lead_conflict(db, current_teacher.id, data.date, data.time, data.duration)
+    if leading:
+        raise HTTPException(status.HTTP_409_CONFLICT, leading)
 
     free = enrollment.credits - await recovery.reserved_credits(db, enrollment.id)
     if free < 1:
