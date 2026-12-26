@@ -111,6 +111,7 @@ class StaffCreate(BaseModel):
     email: EmailStr
     name: str = Field(..., min_length=1, max_length=100)
     phone: str | None = Field(default=None, max_length=20)
+    birthdate: date | None = None
     role: str = Field(default="teacher", pattern="^(teacher|coordinator|administrative)$")
     is_instructor: bool = True
     payment_mode: str = Field(default="per_class", pattern="^(per_class|monthly_fixed|mixed)$")

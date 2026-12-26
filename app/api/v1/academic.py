@@ -631,7 +631,13 @@ async def copy_national_holidays(
         db, org_id, date(data.year, 1, 1), date(data.year, 12, 31), data.include_departmental
     )
     if not created and not skipped:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"No hay feriados en la plantilla para {data.year}.")
+        dates = (await db.execute(select(HolidayTemplate.date))).scalars().all()
+        years = ", ".join(str(y) for y in sorted({d.year for d in dates})) or "ningún año"
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"No hay feriados en la plantilla para {data.year}. La plantilla tiene {years}: "
+            "cambiá de año con las flechas o agregalos a mano.",
+        )
 
     changes = await holiday_sync.sync(db, org_id)
     await _commit(db, _HOLIDAY_CONFLICT)

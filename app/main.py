@@ -347,9 +347,14 @@ app.include_router(notes_router,       prefix=f"{settings.API_V1_PREFIX}/notes",
 
 @app.exception_handler(404)
 async def not_found_handler(request: Request, exc):
+    # Los 404 propios traen su motivo; "Not Found" a secas es una ruta que no existe
+    detail = getattr(exc, "detail", None)
+    own = detail if detail != "Not Found" else None
+    message = own if isinstance(own, str) else "El recurso solicitado no existe"
     return JSONResponse(status_code=404, content={
         "error": "Not Found",
-        "message": "El recurso solicitado no existe",
+        "message": message,
+        "detail": own or message,
         "path": str(request.url),
     })
 

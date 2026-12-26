@@ -415,6 +415,7 @@ async def create_org_staff(
         password_hash=get_password_hash(temporary_password),
         name=data.name,
         phone=data.phone,
+        birthdate=data.birthdate,
         organization_id=organization_id,
         role=data.role,
         active=True,
