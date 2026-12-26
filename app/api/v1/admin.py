@@ -65,7 +65,7 @@ from app.models.teacher import Teacher, VALID_ROLES
 from app.models.teacher_availability import TeacherAvailability
 from app.models.enrollment import Enrollment, EnrollmentStatus
 from app.services import recovery, license_guard, lead_guard
-from app.services import institution, room_periods, staff_email
+from app.services import institution, room_assign, room_periods, staff_email
 from sqlalchemy import delete as sql_delete
 from app.models.room_period import RoomPeriod
 from app.models.enrollment_note import EnrollmentNote
@@ -472,7 +472,9 @@ async def create_org_staff(
 
 
 class AdminStudentResponse(StudentResponse):
+    # Solo las activas; total incluye suspendidas y retiradas
     enrollments_count: int
+    total_enrollments: int = 0
     total_credits: int
 
 
@@ -501,9 +503,9 @@ async def list_org_students(
     if not current_teacher.organization_id:
         return []
 
+    # Sin filtrar por quién da clases: si el profesor principal deja de darlas, el alumno sigue estando
     query = select(Student).join(Teacher).where(
         Teacher.organization_id == current_teacher.organization_id,
-        Teacher.is_instructor == True,
     )
 
     if search:
@@ -523,6 +525,11 @@ async def list_org_students(
         return []
 
     student_ids = [student.id for student in students]
+    totals = dict((await db.execute(
+        select(Enrollment.student_id, func.count(Enrollment.id))
+        .where(Enrollment.student_id.in_(student_ids))
+        .group_by(Enrollment.student_id)
+    )).all())
     enrollments_result = await db.execute(
         select(
             Enrollment.student_id,
@@ -560,6 +567,7 @@ async def list_org_students(
             updated_at=student.updated_at,
             enrollments_count=enrollment_stats.get(student.id, {"count": 0})["count"],
             total_credits=enrollment_stats.get(student.id, {"sum": 0})["sum"],
+            total_enrollments=totals.get(student.id, 0),
         )
         for student in students
     ]
@@ -2519,9 +2527,8 @@ _PERMISSION_LABELS: dict[str, tuple[str, str]] = {
     "students.edit_personal":     ("Editar datos personales",  "Puede editar nombre, teléfono, email, cumpleaños y notas del alumno"),
     "students.edit_enrollment":   ("Editar inscripción",       "Puede cambiar el instrumento, nivel y estado de la inscripción"),
     "students.edit_schedule":     ("Editar horarios",          "Puede modificar los horarios de clase del alumno"),
-    "students.suspend":           ("Suspender/reactivar",      "Puede suspender o reactivar a un alumno"),
+    "students.suspend":           ("Suspender, reactivar y retirar", "Puede suspender, reactivar y retirar inscripciones y generar la matrícula"),
     "students.delete":            ("Eliminar alumnos",         "Puede eliminar alumnos del sistema (acción irreversible)"),
-    "students.manage_enrollment": ("Gestión administrativa de inscripciones", "Puede suspender, reactivar, retirar y generar matrículas de inscripciones"),
     "classes.mark_attendance":    ("Marcar asistencia",        "Puede registrar asistencia, ausencias y licencias en las clases"),
     "classes.create_recovery":    ("Crear recuperaciones",     "Puede programar clases de recuperación"),
     "classes.delete":             ("Eliminar clases",          "Puede eliminar clases del calendario"),
@@ -3450,8 +3457,7 @@ async def update_schedule_room(
             detail="Horario no encontrado en tu organización.",
         )
 
-    today = datetime_date.today()
-    start = max(data.from_date or today, today)
+    room = None
     if data.room_id is not None:
         room_result = await db.execute(
             select(Room).where(
@@ -3466,35 +3472,10 @@ async def update_schedule_room(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Sala no encontrada en tu organización.",
             )
-        occupancy = await room_periods.Occupancy.load(db, current_teacher.organization_id, start, None)
-        item = next((other for other in occupancy.schedules if other.id == schedule.id), schedule)
-        problem = occupancy.conflict(
-            room.id, item, room_periods.occurrences(item, start, None), ignore_schedules={schedule.id}
-        )
-        if problem:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"{room.name}: {problem}.")
-
-    # Un cambio nuevo reemplaza los "desde tal fecha en adelante" anteriores
-    open_periods = (await db.execute(
-        select(RoomPeriod).where(
-            RoomPeriod.schedule_id == schedule.id, RoomPeriod.end_date.is_(None), RoomPeriod.outage_id.is_(None),
-        )
-    )).scalars().all()
-    for period in open_periods:
-        if period.start_date >= start:
-            await db.delete(period)
-        else:
-            period.end_date = start - timedelta(days=1)
-
-    if start > today:
-        db.add(RoomPeriod(
-            organization_id=current_teacher.organization_id, schedule_id=schedule.id,
-            room_id=data.room_id, start_date=start,
-        ))
-    else:
-        schedule.room_id = data.room_id
-    await db.flush()
-    await room_periods.apply_to_classes(db, schedule, start)
+    try:
+        await room_assign.assign(db, current_teacher.organization_id, schedule, room, data.from_date)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
     await db.commit()
     await db.refresh(schedule, ["room"])
@@ -7533,7 +7514,7 @@ async def update_admin_enrollment(
     enrollment_id: int,
     data: AdminEnrollmentUpdate,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("students.manage_enrollment")),
+    current_teacher: Teacher = Depends(require_permission("students.suspend")),
 ):
     """Actualiza campos editables de una inscripción (level, fees, credits)."""
     if not current_teacher.organization_id:
@@ -7598,7 +7579,7 @@ async def suspend_admin_enrollment(
     enrollment_id: int,
     data: AdminEnrollmentSuspend,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("students.manage_enrollment")),
+    current_teacher: Teacher = Depends(require_permission("students.suspend")),
 ):
     """Suspende una inscripción activa. No elimina clases futuras."""
     if not current_teacher.organization_id:
@@ -7646,7 +7627,7 @@ async def suspend_admin_enrollment(
 async def reactivate_admin_enrollment(
     enrollment_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("students.manage_enrollment")),
+    current_teacher: Teacher = Depends(require_permission("students.suspend")),
 ):
     """Reactiva una inscripción suspendida. No regenera clases."""
     if not current_teacher.organization_id:
@@ -7694,7 +7675,7 @@ async def withdraw_admin_enrollment(
     enrollment_id: int,
     data: AdminEnrollmentWithdraw,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("students.manage_enrollment")),
+    current_teacher: Teacher = Depends(require_permission("students.suspend")),
 ):
     """Retira una inscripción (cambia estado a withdrawn)."""
     if not current_teacher.organization_id:
@@ -7742,7 +7723,7 @@ async def withdraw_admin_enrollment(
 async def generate_matricula(
     enrollment_id: int,
     db: AsyncSession = Depends(get_db),
-    current_teacher: Teacher = Depends(require_permission("students.manage_enrollment")),
+    current_teacher: Teacher = Depends(require_permission("students.suspend")),
 ):
     """
     Genera un BillingPeriod de tipo 'matricula' para la inscripción indicada.

@@ -39,7 +39,6 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "students.edit_schedule":         True,
         "students.suspend":               True,
         "students.delete":                True,
-        "students.manage_enrollment":     True,
         "classes.mark_attendance":        True,
         "classes.create_recovery":        True,
         "classes.delete":                 True,
@@ -75,7 +74,6 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "students.edit_schedule":         False,
         "students.suspend":               False,
         "students.delete":                False,
-        "students.manage_enrollment":     False,
         "classes.mark_attendance":        True,
         "classes.create_recovery":        True,
         "classes.delete":                 False,
@@ -111,7 +109,6 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "students.edit_schedule":         False,
         "students.suspend":               False,
         "students.delete":                False,
-        "students.manage_enrollment":     False,
         "classes.mark_attendance":        False,
         "classes.create_recovery":        False,
         "classes.delete":                 False,
@@ -147,7 +144,6 @@ PERMISSION_DEFAULTS: dict[str, dict[str, bool]] = {
         "students.edit_schedule":         True,
         "students.suspend":               True,
         "students.delete":                False,
-        "students.manage_enrollment":     True,
         "classes.mark_attendance":        False,
         "classes.create_recovery":        True,
         "classes.delete":                 False,
@@ -208,5 +204,8 @@ def resolve_permissions(
             if key not in base:
                 continue  # Ignorar claves desconocidas (forward compatibility)
             base[key] = bool(value)
+        # Permiso unificado el 25/12: quien tenía «gestión administrativa de inscripciones» conserva el acceso
+        if custom_permissions.get("students.manage_enrollment") is True:
+            base["students.suspend"] = True
 
     return base

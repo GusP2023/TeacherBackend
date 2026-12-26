@@ -151,6 +151,7 @@ async def check_schedule_conflict(
 
     # Si se pasa enrollment_id, consultar el formato
     current_format = None
+    current_subject = None
     if enrollment_id:
         result = await db.execute(
             select(Enrollment).where(Enrollment.id == enrollment_id)
@@ -158,6 +159,7 @@ async def check_schedule_conflict(
         enrollment = result.scalar_one_or_none()
         if enrollment:
             current_format = enrollment.format
+            current_subject = getattr(enrollment, "instrument_id", None)
             logger.info(f"Formato del enrollment: {current_format}")
 
     # Función interna para extraer el valor string del formato (Enum o string)
@@ -240,7 +242,10 @@ async def check_schedule_conflict(
 
                     logger.info(f"  → ¿Mismo horario exacto? {is_exact_match} (time: {time_obj.hour}:{time_obj.minute}=={existing_start.hour}:{existing_start.minute}, duration: {duration}=={existing.duration})")
 
-                    if exist_fmt_str == "group" and is_exact_match:
+                    same_subject = current_subject is None or (
+                        getattr(existing_enrollment, "instrument_id", None) == current_subject
+                    )
+                    if exist_fmt_str == "group" and is_exact_match and same_subject:
                         logger.info(f"  ✓ Ambos son GRUPALES en el mismo slot - NO es conflicto")
                         continue  # No es conflicto, pueden compartir slot
                     else:
@@ -366,9 +371,41 @@ def busy_message(conflicts: list[dict]) -> str:
     return f"Aviso: el profesor también tiene algo el {shown}{more}. Se puede guardar igual."
 
 
+async def group_mates(db: AsyncSession, teacher_id: int, day, start, duration: int, instrument_id: int,
+                      exclude_enrollment_id: int) -> list[Schedule]:
+    """Los otros alumnos del mismo grupo: profesor, materia, día, hora y duración."""
+    query = (
+        select(Schedule)
+        .options(selectinload(Schedule.enrollment))
+        .join(Enrollment, Schedule.enrollment_id == Enrollment.id)
+        .where(
+            Schedule.teacher_id == teacher_id, Schedule.day == day, Schedule.time == start,
+            Schedule.duration == duration, Schedule.active == True,  # noqa: E712
+            or_(Schedule.valid_until.is_(None), Schedule.valid_until >= date.today()),
+            Enrollment.status == EnrollmentStatus.ACTIVE, Enrollment.format == ClassFormat.GROUP,
+            Enrollment.instrument_id == instrument_id, Enrollment.id != exclude_enrollment_id,
+        )
+    )
+    return list((await db.execute(query)).scalars().all())
+
+
+async def group_of(db: AsyncSession, schedule: Schedule) -> list[Schedule]:
+    """Los compañeros de grupo de un horario (vacío si es individual)."""
+    enrollment_obj = await db.get(Enrollment, schedule.enrollment_id)
+    if enrollment_obj is None or enrollment_obj.format != ClassFormat.GROUP:
+        return []
+    return await group_mates(
+        db, schedule.teacher_id, schedule.day, schedule.time, schedule.duration,
+        enrollment_obj.instrument_id, enrollment_obj.id,
+    )
+
+
 async def ensure_slot_free(db: AsyncSession, teacher_id: int, day, start, duration: int, enrollment_id: int,
-                           exclude_schedule_id: int | None = None) -> None:
-    """Dos horarios fijos no pueden pisarse: ni del profesor ni del alumno."""
+                           exclude_schedule_id: int | None = None) -> int | None:
+    """
+    Dos horarios fijos no pueden pisarse: ni del profesor ni del alumno.
+    Si el alumno se suma a un grupo, devuelve la sala en la que ese grupo ya está.
+    """
     if isinstance(start, str):
         start = datetime_time.fromisoformat(start)
     other = await check_schedule_conflict(
@@ -405,6 +442,13 @@ async def ensure_slot_free(db: AsyncSession, teacher_id: int, day, start, durati
                 f"ya tiene clase {_hours(mine.time, mine.duration)} ese día."
             )
 
+    if enrollment_obj.format != ClassFormat.GROUP:
+        return None
+    mates = await group_mates(db, teacher_id, day, start, duration, enrollment_obj.instrument_id, enrollment_id)
+    if len(mates) >= settings.MAX_GROUP_CLASS_SIZE:
+        raise ValueError(f"Ese grupo está lleno ({len(mates)}/{settings.MAX_GROUP_CLASS_SIZE}).")
+    return next((mate.room_id for mate in mates if mate.room_id is not None), None)
+
 
 async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
     """
@@ -426,12 +470,16 @@ async def create(db: AsyncSession, schedule_data: ScheduleCreate) -> Schedule:
     Raises:
         ValueError: Si hay conflicto de horarios
     """
-    await ensure_slot_free(
+    group_room = await ensure_slot_free(
         db, schedule_data.teacher_id, schedule_data.day, schedule_data.time, schedule_data.duration,
         schedule_data.enrollment_id,
     )
+    if group_room and schedule_data.room_id and schedule_data.room_id != group_room:
+        raise ValueError("A esa hora el grupo ya está en otra sala: el profesor no puede estar en dos.")
 
     schedule = Schedule(**schedule_data.model_dump())
+    if group_room:
+        schedule.room_id = group_room
 
     db.add(schedule)
     await db.commit()
@@ -548,6 +596,8 @@ async def validate_slot_availability(
     format: ClassFormat,
     duration: int = 45,
     exclude_schedule_id: int | None = None,
+    instrument_id: int | None = None,
+    from_date: date | None = None,
 ) -> dict:
     from datetime import datetime, timedelta
 
@@ -588,8 +638,10 @@ async def validate_slot_availability(
         if new_start < s_end and new_end > s_start:
             overlapping.append(s)
 
+    # Con fecha de inicio solo importa lo que pasa desde ahí, durante un mes
     dated = await dated_conflicts(
-        db, teacher_id, day, time_obj, duration, date.today(),
+        db, teacher_id, day, time_obj, duration, from_date or date.today(),
+        to_date=from_date + timedelta(days=31) if from_date else None,
         exclude_schedule_id=exclude_schedule_id, group=format == ClassFormat.GROUP,
     )
     if not overlapping:
@@ -650,6 +702,18 @@ async def validate_slot_availability(
 
     current_count = len(exact_matches)
 
+    if instrument_id is not None and existing_format == ClassFormat.GROUP and any(
+        getattr(s.enrollment, "instrument_id", instrument_id) != instrument_id for s in exact_matches
+    ):
+        return {
+            "available": False,
+            "message": "A esa hora el profesor tiene un grupo de otra materia",
+            "current_students": current_count,
+            "max_students": settings.MAX_GROUP_CLASS_SIZE,
+            "existing_format": existing_format.value,
+            "conflict": True
+        }
+
     if existing_format == ClassFormat.INDIVIDUAL:
         exact_start = first.time.strftime('%H:%M')
         exact_end = (datetime.combine(datetime.today(), first.time) + timedelta(minutes=first.duration)).strftime('%H:%M')
@@ -687,7 +751,8 @@ async def validate_slot_availability(
         "current_students": current_count,
         "max_students": max_capacity,
         "existing_format": existing_format.value,
-        "conflict": False
+        "conflict": False,
+        "group_room_id": next((s.room_id for s in exact_matches if getattr(s, "room_id", None)), None),
     }
 
 
@@ -1015,7 +1080,7 @@ async def reactivate_schedule(
     if old_schedule.active:
         raise ValueError("El horario ya está activo. Usa 'Cambiar horario' en su lugar.")
 
-    await ensure_slot_free(
+    group_room = await ensure_slot_free(
         db, old_schedule.teacher_id, old_schedule.day, old_schedule.time, old_schedule.duration,
         old_schedule.enrollment_id, exclude_schedule_id=schedule_id,
     )
@@ -1028,7 +1093,8 @@ async def reactivate_schedule(
         duration=old_schedule.duration,
         valid_from=valid_from,
         valid_until=None,
-        active=True
+        active=True,
+        room_id=group_room,
     )
     db.add(new_schedule)
     await db.flush()
@@ -1075,12 +1141,31 @@ async def _carry_rooms(db: AsyncSession, old: Schedule, new: Schedule, change_fr
     await db.flush()
 
 
+async def _ensure_room(db: AsyncSession, new: Schedule, change_from: date) -> None:
+    """La sala elegida tiene que ser de la escuela, servir para la materia y estar libre."""
+    teacher = await db.get(Teacher, new.teacher_id)
+    room = (await db.execute(
+        select(Room).options(selectinload(Room.instruments)).where(Room.id == new.room_id)
+    )).scalar_one_or_none()
+    if room is None or teacher is None or room.organization_id != teacher.organization_id or not room.active:
+        raise ValueError("Sala no encontrada en tu organización.")
+    start = max(change_from, date.today())
+    occupancy = await room_periods.Occupancy.load(db, teacher.organization_id, start, None)
+    item = next((s for s in occupancy.schedules if s.id == new.id), new)
+    problem = occupancy.conflict(
+        room.id, item, room_periods.occurrences(item, start, None), ignore_schedules={new.id}
+    )
+    if problem:
+        raise ValueError(f"{room.name}: {problem}.")
+
+
 async def change_schedule(
     db: AsyncSession,
     schedule_id: int,
     new_day: DayOfWeek,
     new_time: time,
-    change_from: date
+    change_from: date,
+    room_id: int | None = None,
 ) -> dict:
     """
     Cambia el horario de un alumno de forma atómica.
@@ -1189,10 +1274,12 @@ async def change_schedule(
             f"Mueve o cancela las recuperaciones primero."
         )
 
-    await ensure_slot_free(
+    group_room = await ensure_slot_free(
         db, old_schedule.teacher_id, new_day, new_time, old_schedule.duration, enrollment_id,
         exclude_schedule_id=schedule_id,
     )
+    if group_room and room_id and room_id != group_room:
+        raise ValueError("A esa hora el grupo ya está en otra sala: el profesor no puede estar en dos.")
 
     # Licencias automáticas de receso de hoy en adelante con crédito sin usar: se devuelven y el
     # generador las vuelve a crear según las fechas del horario nuevo (puede haber más o menos).
@@ -1235,7 +1322,13 @@ async def change_schedule(
     db.add(new_schedule)
     await db.flush()  # Para obtener el ID del nuevo schedule
 
-    await _carry_rooms(db, old_schedule, new_schedule, change_from)
+    if group_room or room_id:
+        new_schedule.room_id = group_room or room_id
+        await db.flush()
+        if room_id and not group_room:
+            await _ensure_room(db, new_schedule, change_from)
+    else:
+        await _carry_rooms(db, old_schedule, new_schedule, change_from)
 
     # 8. Generar clases desde change_from
     # Requerimiento: siempre generar hasta hoy + 2 meses, independientemente de change_from

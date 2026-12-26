@@ -238,9 +238,12 @@ async def hours_warning(db: AsyncSession, organization_id: int | None, day: str,
 
 
 async def event_warning(db: AsyncSession, organization_id: int | None, day: str, start: str, duration: int,
-                        teacher_id: int, room_id: int | None = None) -> str | None:
-    """Aviso si un evento que viene ocupa ese día de semana y hora, con la sala o el profesor."""
-    from datetime import date
+                        teacher_id: int, room_id: int | None = None, from_date=None) -> str | None:
+    """
+    Aviso si un evento que viene ocupa ese día de semana y hora, con la sala o el profesor.
+    Con fecha de inicio de clases solo se miran los eventos del mes que arranca ahí.
+    """
+    from datetime import date, timedelta
 
     from sqlalchemy.orm import selectinload
 
@@ -250,7 +253,8 @@ async def event_warning(db: AsyncSession, organization_id: int | None, day: str,
         return None
     events = (await db.execute(
         select(Event).options(selectinload(Event.teachers))
-        .where(Event.organization_id == organization_id, Event.date >= date.today())
+        .where(Event.organization_id == organization_id, Event.date >= (from_date or date.today()),
+               *([Event.date <= from_date + timedelta(days=31)] if from_date else []))
         .order_by(Event.date)
     )).scalars().all()
     begin = int(start[:2]) * 60 + int(start[3:5])

@@ -23,6 +23,8 @@ from app.api.v1.websocket import notify_data_change
 from app.services import institution
 from app.models.room import Room
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
+from app.services import room_assign, room_periods
 
 router = APIRouter()
 
@@ -36,6 +38,7 @@ class SlotValidationResponse(BaseModel):
     existing_format: str | None
     conflict: bool
     warning: str | None = None
+    group_room_id: int | None = None  # sala del grupo al que se suma
 
 
 @router.get("/", response_model=list[ScheduleResponse])
@@ -92,6 +95,8 @@ async def validate_slot(
     exclude_schedule_id: int | None = Query(None, description="Horario que se está cambiando"),
     branch_id: int | None = Query(None, description="Sucursal donde va a ser la clase"),
     room_id: int | None = Query(None, description="Sala elegida"),
+    instrument_id: int | None = Query(None, description="Materia: un grupo es de una sola"),
+    from_date: date | None = Query(None, description="Desde cuándo empiezan las clases"),
     db: AsyncSession = Depends(get_db),
     current_teacher: Teacher = Depends(get_current_teacher)
 ):
@@ -163,7 +168,9 @@ async def validate_slot(
         time=time,
         format=class_format,
         duration=duration,
-        exclude_schedule_id=exclude_schedule_id
+        exclude_schedule_id=exclude_schedule_id,
+        instrument_id=instrument_id,
+        from_date=from_date,
     )
 
     org_id = (await db.execute(
@@ -178,10 +185,22 @@ async def validate_slot(
             branch_id = room.branch_id
         else:
             room_id = None
+    if room_id is not None and result["available"]:
+        group_room = result.get("group_room_id")
+        fits = (await db.execute(
+            select(Room).options(selectinload(Room.instruments)).where(Room.id == room_id)
+        )).scalar_one_or_none()
+        problem = None
+        if group_room and group_room != room_id:
+            problem = "El grupo de esa hora está en otra sala"
+        elif fits and instrument_id and fits.instruments and instrument_id not in {i.id for i in fits.instruments}:
+            problem = room_periods.NOT_FOR_SUBJECT
+        if problem:
+            result = {**result, "available": False, "conflict": True, "message": problem}
     warnings = [
         result.get("warning"),
         await institution.hours_warning(db, org_id, day, time, duration, branch_id),
-        await institution.event_warning(db, org_id, day, time, duration, target_teacher_id, room_id),
+        await institution.event_warning(db, org_id, day, time, duration, target_teacher_id, room_id, from_date),
     ]
     text = " ".join(w for w in warnings if w)
     return {**result, "warning": text} if text else result
@@ -706,6 +725,24 @@ async def change_schedule_endpoint(
     teacher_id = schedule_obj.teacher_id
     enrollment_id, old_slot = schedule_obj.enrollment_id, recovery.slot_text(schedule_obj.day, schedule_obj.time)
 
+    # Mismo día y hora con otra sala: es solo corregir la sala
+    same_slot = schedule_obj.day == data.new_day and schedule_obj.time == data.new_time
+    if same_slot and data.room_id is not None and data.room_id != schedule_obj.room_id:
+        org_id = (await db.execute(select(Teacher.organization_id).where(Teacher.id == teacher_id))).scalar_one_or_none()
+        room = await db.get(Room, data.room_id)
+        if room is None or room.organization_id != org_id or not room.active:
+            raise HTTPException(status_code=404, detail="Sala no encontrada en tu organización.")
+        try:
+            await room_assign.assign(db, org_id, schedule_obj, room, data.change_from)
+        except ValueError as e:
+            raise HTTPException(status_code=409, detail=str(e))
+        await db.commit()
+        await notify_data_change(teacher_id, "schedule", "update", schedule_id)
+        return ChangeScheduleResponse(
+            old_schedule_id=schedule_id, new_schedule_id=schedule_id,
+            classes_deleted=0, classes_generated=0, message="Sala cambiada",
+        )
+
     # Ejecutar cambio atómico
     try:
         result = await change_schedule(
@@ -713,7 +750,8 @@ async def change_schedule_endpoint(
             schedule_id=schedule_id,
             new_day=data.new_day,
             new_time=data.new_time,
-            change_from=data.change_from
+            change_from=data.change_from,
+            room_id=data.room_id,
         )
 
         # Notify teacher about schedule change (new schedule created)

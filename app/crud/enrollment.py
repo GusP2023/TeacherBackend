@@ -84,6 +84,7 @@ async def update(
         return None
 
     update_data = enrollment_data.model_dump(exclude_unset=True)
+    await _guard_reassignment(db, enrollment, update_data)
 
     # Manejar cambio de créditos con ledger
     if 'credits' in update_data:
@@ -110,6 +111,21 @@ async def update(
     return enrollment
 
 
+async def _guard_reassignment(db: AsyncSession, enrollment: Enrollment, update_data: dict) -> None:
+    """Cambiar de profesor o materia con horario puesto dejaría el horario y las clases con lo anterior."""
+    changes = {
+        field for field in ("teacher_id", "instrument_id")
+        if update_data.get(field) is not None and update_data[field] != getattr(enrollment, field)
+    }
+    if not changes or enrollment.status != EnrollmentStatus.ACTIVE:
+        return
+    scheduled = (await db.execute(
+        select(Schedule.id).where(Schedule.enrollment_id == enrollment.id, Schedule.active == True)  # noqa: E712
+    )).scalars().first()
+    if scheduled is not None:
+        raise ValueError("Para cambiar de profesor o materia hay que elegir el horario nuevo en el mismo paso.")
+
+
 async def remove(db: AsyncSession, enrollment_id: int) -> bool:
     """Eliminar una inscripción físicamente (hard-delete)"""
     result = await db.execute(select(Enrollment).where(Enrollment.id == enrollment_id))
@@ -122,78 +138,6 @@ async def remove(db: AsyncSession, enrollment_id: int) -> bool:
     await db.commit()
     
     return True
-
-
-# ========================================
-# SUSPENSIÓN
-# ========================================
-
-async def suspend(
-    db: AsyncSession,
-    enrollment_id: int,
-    reason: Optional[str] = None,
-    until_date: Optional[date] = None
-) -> dict:
-    """
-    Suspender una inscripción temporalmente.
-    
-    Acciones:
-    1. Cambiar status → 'suspended'
-    2. Guardar suspended_at con fecha actual
-    3. Guardar suspended_reason (opcional)
-    4. ELIMINAR todas las clases futuras (scheduled)
-    
-    Args:
-        db: Sesión de base de datos
-        enrollment_id: ID de la inscripción a suspender
-        reason: Motivo de la suspensión (opcional)
-        until_date: Fecha hasta cuándo está suspendido (opcional)
-    
-    Returns:
-        dict con enrollment actualizado y cantidad de clases eliminadas
-    """
-    # Obtener la inscripción
-    result = await db.execute(
-        select(Enrollment).where(Enrollment.id == enrollment_id)
-    )
-    enrollment = result.scalar_one_or_none()
-    
-    if not enrollment:
-        return {"error": "Enrollment no encontrado", "enrollment": None, "classes_deleted": 0}
-    
-    if enrollment.status == EnrollmentStatus.SUSPENDED:
-        return {"error": "El enrollment ya está suspendido", "enrollment": enrollment, "classes_deleted": 0}
-    
-    today = date.today()
-    
-    # 1. Actualizar estado del enrollment
-    enrollment.status = EnrollmentStatus.SUSPENDED
-    enrollment.suspended_at = today
-    enrollment.suspended_reason = reason
-    enrollment.suspended_until = None
-    
-    await license_service.revert_break_licenses(db, enrollment_id, today)
-
-    # 2. ELIMINAR clases futuras (físicamente, no cancelar)
-    # Solo eliminar clases con status='scheduled' y fecha >= hoy
-    delete_result = await db.execute(
-        delete(Class).where(
-            and_(
-                Class.enrollment_id == enrollment_id,
-                Class.date >= today,
-                Class.status == ClassStatus.SCHEDULED
-            )
-        )
-    )
-    classes_deleted = delete_result.rowcount
-    
-    await db.commit()
-    await db.refresh(enrollment)
-    
-    return {
-        "enrollment": enrollment,
-        "classes_deleted": classes_deleted
-    }
 
 
 # ========================================
@@ -758,6 +702,15 @@ async def validate_suspension(
     classes_with_attendance = result.scalars().all()
 
     return [cls.date for cls in classes_with_attendance]
+
+
+async def count_regular_classes_from(db: AsyncSession, enrollment_id: int, day: date) -> int:
+    result = await db.execute(
+        select(Class.id).where(
+            Class.enrollment_id == enrollment_id, Class.type == ClassType.REGULAR, Class.date >= day,
+        )
+    )
+    return len(result.all())
 
 
 async def suspend_enrollment(

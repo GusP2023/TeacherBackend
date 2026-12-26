@@ -73,8 +73,9 @@ def validate_compensation(
             is_instructor=False,
             payment_mode="monthly_fixed",
             monthly_salary=salary,
-            tariff_individual=t_ind if t_ind is not None else DEFAULT_TARIFF_INDIVIDUAL,
-            tariff_group=t_grp if t_grp is not None else DEFAULT_TARIFF_GROUP,
+            # Quien no da clases no tiene tarifas de clase
+            tariff_individual=t_ind if t_ind is not None else Decimal("0"),
+            tariff_group=t_grp if t_grp is not None else Decimal("0"),
         )
 
     if payment_mode == "per_class":

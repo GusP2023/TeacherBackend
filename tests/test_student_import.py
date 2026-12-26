@@ -1,7 +1,7 @@
 """Carga desde planilla sobre SQLite: la misma alta real, con puntos de guardado por fila."""
 import unittest
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -23,7 +23,7 @@ TODAY = date.today()
 
 def row(**values):
     return {"student": "Luis Gómez", "subject": "Guitarra", "teacher": "Marta Ruiz",
-            "day1": "martes", "time1": "16:00",
+            "days": "martes", "time": "16:00",
             "start": f"{TODAY:%d/%m/%Y}", **values}
 
 
@@ -99,8 +99,8 @@ class ImportTests(base.CalendarTests):
         self.assertEqual(report["new_subjects"], ["Guitarra"])
 
     async def test_second_subject_reuses_student_and_repeat_is_rejected(self) -> None:
-        second = row(subject="Canto", day1="jue", time1="5 pm")
-        report = await self._load([row(), second, row(day1="viernes")])
+        second = row(subject="Canto", days="jue", time="5 pm")
+        report = await self._load([row(), second, row(days="viernes")])
         self.assertEqual([r["ok"] for r in report["rows"]], [True, True, False], report["rows"])
         self.assertIn("Ya está inscrito", report["rows"][2]["error"])
         self.assertEqual(self._count(Student), 2)  # Ana (base) y Luis
@@ -128,7 +128,8 @@ class ImportTests(base.CalendarTests):
         # Solo faltan feriados: nunca un hueco de meses
         self.assertLessEqual(max((b - a).days for a, b in zip(days, days[1:])), 14)
         months = [c.period_month for c in self.s.execute(select(BillingPeriod)).scalars()]
-        self.assertEqual(months, [TODAY.month])
+        self.assertEqual(sorted(months), sorted(m for _, m in S.months_between(
+            (start.year, start.month), (TODAY.year + TODAY.month // 12, TODAY.month % 12 + 1))))
 
     async def test_future_start_bills_from_that_month(self) -> None:
         start = (TODAY.replace(day=1) + timedelta(days=40)).replace(day=5)
@@ -153,6 +154,29 @@ class ImportTests(base.CalendarTests):
         self.assertEqual(months_to_cover(TODAY), 2)
         self.assertEqual(months_to_cover(TODAY + timedelta(days=60)), 2)
         self.assertEqual(months_to_cover(TODAY.replace(year=TODAY.year - 1, day=1)), 14)
+
+    def test_variable_days(self) -> None:
+        week = ["monday", "tuesday", "wednesday", "thursday", "friday"]
+        four, five = time(16), time(17)
+        self.assertEqual(S.parse_slots("lunes, miércoles y viernes 17:00", "16:00", week),
+                         [("monday", four), ("wednesday", four), ("friday", five)])
+        self.assertEqual(S.parse_slots("todos, viernes a las 17:00", "4 pm", week),
+                         [(d, four) for d in week[:4]] + [("friday", five)])
+        self.assertEqual(len(S.parse_slots("lunes a viernes", "16:00", week)), 5)
+        for days, at in (("lunes", ""), ("viernes a lunes", "16:00"), ("feriado", "16:00")):
+            with self.assertRaises(S.RowError):
+                S.parse_slots(days, at, week)
+
+    async def test_past_start_creates_every_month(self) -> None:
+        start = date(TODAY.year, TODAY.month, 1) - timedelta(days=70)
+        self._open_year(start)
+        report = await self._load([row(fee="200", discount="10%", reason="Familiar", start=f"{start:%d/%m/%Y}")])
+        self.assertTrue(report["rows"][0]["ok"], report["rows"][0]["error"])
+        cuotas = sorted((c.period_year, c.period_month, c.final_amount) for c in
+                        self.s.execute(select(BillingPeriod).where(BillingPeriod.charge_type == "cuota")).scalars())
+        self.assertEqual([c[:2] for c in cuotas], S.months_between(
+            (start.year, start.month), (TODAY.year + TODAY.month // 12, TODAY.month % 12 + 1)))
+        self.assertEqual({c[2] for c in cuotas}, {Decimal("180.00")})
 
     def test_parsers(self) -> None:
         self.assertEqual(S.parse_debts("enero, febrero y nov", (2027, 3)), [(2026, 11), (2027, 1), (2027, 2)])

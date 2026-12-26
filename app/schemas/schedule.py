@@ -136,6 +136,7 @@ class ChangeScheduleRequest(BaseModel):
     """
     new_day: DayOfWeek
     new_time: dt_time
+    room_id: int | None = None  # sin dato, se conserva la sala si está libre
     change_from: dt_date
 
 

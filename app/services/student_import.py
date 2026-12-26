@@ -76,6 +76,37 @@ def parse_time(text: str) -> time:
     raise RowError(f"Hora no reconocida: «{text}» (ejemplo: 16:00).")
 
 
+def parse_slots(days_text: str, time_text: str, work_days: list[str]) -> list[tuple[str, time]]:
+    """«lunes, miércoles», «lunes a viernes» o «todos»; un día puede llevar su hora: «viernes 17:00»."""
+    week = list(DAYS.values())
+    general = parse_time(time_text) if time_text else None
+    found: dict[str, time | None] = {}
+    text = re.sub(r"\s+a\s+las?\s+(?=\d)", " ", normalize(days_text))
+    for token in re.split(r"[,;/]|\sy\s", text):
+        token = token.strip(". ")
+        if not token:
+            continue
+        match = re.fullmatch(r"(\D*?)\s*(\d.*)?", token)
+        name, own = match[1].strip(), match[2]
+        at = parse_time(own) if own else general
+        if at is None:
+            raise RowError(f"Falta la hora de «{token}»: completá «Hora».")
+        if name in ("todos", "todos los dias"):
+            days = [d for d in week if d in work_days]
+        elif " a " in name:
+            first, last = (week.index(parse_day(part)) for part in name.split(" a ", 1))
+            if first > last:
+                raise RowError(f"Días: «{name}» está al revés.")
+            days = week[first:last + 1]
+        else:
+            days = [parse_day(name)]
+        for day in days:
+            found[day] = at  # el último gana: «todos, viernes 17:00»
+    if not found:
+        raise RowError("Falta «Días».")
+    return sorted(found.items(), key=lambda item: week.index(item[0]))
+
+
 def parse_date(text: str, label: str, month_only: bool = False) -> date:
     """dd/mm/aaaa o aaaa-mm-dd; con month_only también mm/aaaa."""
     value = text.strip()
@@ -133,6 +164,12 @@ def parse_debts(text: str, first: tuple[int, int]) -> list[tuple[int, int]]:
             raise RowError(f"Meses que debe: {year} es demasiado antiguo.")
         found.add((year, month))
     return sorted(found)
+
+
+def months_between(start: tuple[int, int], end: tuple[int, int]) -> list[tuple[int, int]]:
+    """Meses desde start hasta antes de end."""
+    a, b = (year * 12 + month - 1 for year, month in (start, end))
+    return [(n // 12, n % 12 + 1) for n in range(a, b)]
 
 
 def find_price(rules: list[dict], instrument_id: int, level: str, class_format: str) -> dict | None:
@@ -260,18 +297,13 @@ async def _row(db, org_id: int, row: dict, emails: dict, preview: bool, today: d
     cell = {key: str(value or "").strip() for key, value in row.items()}
     get = lambda key: cell.get(key, "")  # noqa: E731
     for key, label in (("student", "Alumno"), ("subject", "Materia"), ("teacher", "Profesor"),
-                       ("day1", "Día 1"), ("time1", "Hora 1"),
+                       ("days", "Días"),
                        ("start", "Inicio de clases con este horario")):
         if not get(key):
             raise RowError(f"Falta «{label}».")
     if max(len(get("student")), len(get("subject")), len(get("teacher")), len(get("room"))) > 100:
         raise RowError("Hay un texto demasiado largo.")
 
-    slots = [(parse_day(get("day1")), parse_time(get("time1")))]
-    if get("day2") or get("time2"):
-        if not (get("day2") and get("time2")):
-            raise RowError("El segundo horario necesita día y hora.")
-        slots.append((parse_day(get("day2")), parse_time(get("time2"))))
     kind = normalize(get("format"))
     if kind not in ("", "individual", "grupal", "grupo"):
         raise RowError(f"Modalidad no reconocida: «{get('format')}».")
@@ -292,6 +324,7 @@ async def _row(db, org_id: int, row: dict, emails: dict, preview: bool, today: d
         raise RowError("Nacimiento y «alumno desde» no pueden ser fechas futuras.")
 
     org = await db.get(Organization, org_id)
+    slots = parse_slots(get("days"), get("time"), institution.resolve(org.profile).get("work_days") or list(DAYS.values())[:6])
     subject = await _subject(db, org, get("subject"), found)
     level = await _level(db, org, get("level"), found)
     teacher = await _teacher(db, org_id, get("teacher"), subject, emails, preview, found)
@@ -385,19 +418,31 @@ async def _row(db, org_id: int, row: dict, emails: dict, preview: bool, today: d
     if signup > 0:
         charge("matricula", signup, Decimal(0), max(today, start))
         charges.append(f"Matrícula Bs {signup}")
+    # Con inicio pasado, las cuotas salen desde el mes de inicio como si ya hubiera estado en la aplicación
+    started = (start.year, start.month)
+    past = months_between(started, first)
     off = Decimal(0)
     if discount:
         percent, value, once = discount
         off = min((fee * value / 100 if percent else value).quantize(Decimal("0.01"), ROUND_HALF_UP), fee)
         db.add(FeeDiscount(
             enrollment_id=enrollment.id, discount_type=DiscountType.PERCENTAGE if percent else DiscountType.FIXED,
-            discount_value=value, valid_from_year=first[0], valid_from_month=first[1],
-            valid_until_year=first[0] if once else None, valid_until_month=first[1] if once else None,
+            discount_value=value, valid_from_year=started[0], valid_from_month=started[1],
+            valid_until_year=started[0] if once else None, valid_until_month=started[1] if once else None,
             reason=get("reason")[:255], active=True,
         ))
+    once = bool(discount and discount[2])
     if fee > 0:
-        charge("cuota", fee, off, billed_from, first)
-        charges.append(f"Cuota {MONTHS[first[1] - 1]} Bs {fee - off}")
+        for index, (y, m) in enumerate(past):
+            charge("cuota", fee, off if index == 0 or not once else Decimal(0), max(date(y, m, 5), start), (y, m))
+        if past:
+            months = ", ".join(MONTHS[m - 1] for _, m in past)
+            charges.append(f"Cuotas pendientes desde el inicio: {months}")
+        current_off = Decimal(0) if once and past else off
+        charge("cuota", fee, current_off, billed_from, first)
+        charges.append(f"Cuota {MONTHS[first[1] - 1]} Bs {fee - current_off}")
+    # Los meses que ya salen por la fecha de inicio no se repiten
+    debts = [d for d in debts if d not in past]
     for year_owed, month_owed in debts:
         charge("cuota", fee, Decimal(0), date(year_owed, month_owed, 5), (year_owed, month_owed))
     if debts:

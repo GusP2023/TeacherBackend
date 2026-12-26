@@ -21,7 +21,7 @@ from pydantic import BaseModel
 from app.core.access_scope import ensure_teacher_access, has_org_scope
 from app.core.database import get_db
 from app.core.security import get_current_teacher, require_permission
-from app.services import institution, lead_guard, recovery
+from app.services import enrollment_change, institution, lead_guard, recovery
 from app.crud import enrollment, student, instrument
 from app.models.teacher import Teacher
 from app.models.enrollment import Enrollment
@@ -29,7 +29,7 @@ from app.api.v1.websocket import notify_data_change
 # pyrefly: ignore [missing-import]
 from sqlalchemy import select, and_, or_
 # pyrefly: ignore [missing-import]
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, selectinload
 from app.schemas.enrollment import (
     EnrollmentCreate,
     EnrollmentUpdate,
@@ -38,6 +38,8 @@ from app.schemas.enrollment import (
     EnrollmentReactivateRequest,
     EnrollmentSuspendResponse,
     EnrollmentReactivateResponse,
+    EnrollmentReassignRequest,
+    EnrollmentReassignResponse,
 )
 from app.schemas.credit_transaction import CreditTransactionResponse, LicenseRecoveryStatus
 from app.models.attendance import AttendanceStatus
@@ -430,6 +432,60 @@ async def update_enrollment(
     return updated_enrollment
 
 
+@router.put(
+    "/{enrollment_id}/reassign",
+    response_model=EnrollmentReassignResponse,
+    dependencies=[Depends(require_permission("students.edit_schedule"))],
+)
+async def reassign_enrollment(
+    enrollment_id: int,
+    data: EnrollmentReassignRequest,
+    db: AsyncSession = Depends(get_db),
+    current_teacher: Teacher = Depends(require_permission("students.edit_enrollment"))
+):
+    """Cambiar de profesor o de materia, con el horario nuevo en el mismo paso."""
+    enrollment_obj = await enrollment.get(db, enrollment_id)
+    if not enrollment_obj:
+        raise HTTPException(status_code=404, detail="Inscripción no encontrada")
+
+    for teacher_id, detail in (
+        (enrollment_obj.teacher_id, "No tienes permiso para actualizar esta inscripción"),
+        (data.teacher_id, "No tienes permiso para reasignar esta inscripción al profesor seleccionado"),
+    ):
+        await ensure_teacher_access(db, current_teacher, teacher_id, detail=detail)
+
+    teacher = (await db.execute(
+        select(Teacher).options(selectinload(Teacher.instruments)).where(Teacher.id == data.teacher_id)
+    )).scalar_one_or_none()
+    if teacher is None or (data.teacher_id != enrollment_obj.teacher_id
+                           and not (teacher.active and teacher.is_instructor)):
+        raise HTTPException(status_code=400, detail="Ese profesor no puede recibir alumnos.")
+    instrument_obj = await instrument.get(db, data.instrument_id)
+    if (not instrument_obj or not instrument_obj.active
+            or instrument_obj.organization_id not in (None, current_teacher.organization_id)):
+        raise HTTPException(status_code=400, detail="Materia no encontrada.")
+    if teacher.instruments and data.instrument_id not in {i.id for i in teacher.instruments}:
+        raise HTTPException(status_code=400, detail=f"{teacher.name} no dicta {instrument_obj.name}.")
+
+    old_teacher_id = enrollment_obj.teacher_id
+    try:
+        result = await enrollment_change.reassign(
+            db, enrollment_obj, teacher.organization_id, data.teacher_id, data.instrument_id,
+            data.format, data.change_from, data.schedules,
+        )
+    except ValueError as e:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(e))
+
+    for teacher_id in {old_teacher_id, data.teacher_id}:
+        await notify_data_change(teacher_id, "enrollment", "update", enrollment_id)
+    await recovery.notify_schedule(
+        db, data.teacher_id, current_teacher.id, enrollment_id, "Tenés un horario nuevo",
+        ", ".join(recovery.slot_text(s.day, s.time) for s in data.schedules) + f", desde el {data.change_from:%d/%m}",
+    )
+    return EnrollmentReassignResponse(**{k: result[k] for k in ("schedules_created", "classes_deleted", "classes_generated")})
+
+
 @router.delete("/{enrollment_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_enrollment(
     enrollment_id: int,
@@ -580,52 +636,25 @@ async def suspend_enrollment_endpoint(
     current_teacher: Teacher = Depends(require_permission("students.suspend"))
 ):
     """
-    Suspender una inscripción temporalmente.
-
-    Acciones automáticas:
-    - Cambia status → 'suspended'
-    - Guarda fecha de suspensión y motivo (opcional)
-    - ELIMINA todas las clases futuras (scheduled)
+    Forma anterior de suspender. Antes ignoraba la fecha pedida y borraba clases marcadas:
+    ahora es el mismo camino que PUT.
     """
-    # Verificar permisos
-    enrollment_obj = await enrollment.get(db, enrollment_id)
-    
-    if not enrollment_obj:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Inscripción {enrollment_id} no encontrada"
-        )
-    
-    await ensure_teacher_access(
-        db,
-        current_teacher,
-        enrollment_obj.teacher_id,
-        detail="No tienes permiso para suspender esta inscripción",
+    from app.crud.enrollment import count_regular_classes_from
+
+    deleted = await count_regular_classes_from(db, enrollment_id, request.suspended_at)
+    await suspend_enrollment_put(
+        enrollment_id, SuspendEnrollmentRequest(suspended_at=request.suspended_at, reason=request.reason),
+        db, current_teacher,
     )
-    
-    # Ejecutar suspensión
-    result = await enrollment.suspend(
-        db,
-        enrollment_id,
-        reason=request.reason,
-        until_date=None
-    )
-    
-    if "error" in result and result["enrollment"] is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=result["error"]
-        )
-    
-    suspended = result["enrollment"]
-    
+    suspended = await enrollment.get(db, enrollment_id)
+
     return EnrollmentSuspendResponse(
         enrollment_id=suspended.id,
         status=suspended.status,
         suspended_at=suspended.suspended_at,
         suspended_reason=suspended.suspended_reason,
-        classes_deleted=result["classes_deleted"],
-        message=f"Inscripción suspendida. Se eliminaron {result['classes_deleted']} clases futuras."
+        classes_deleted=deleted,
+        message=f"Inscripción suspendida. Se eliminaron {deleted} clases."
     )
 
 

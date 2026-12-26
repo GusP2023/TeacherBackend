@@ -11,7 +11,7 @@ IMPORTANTE:
 - level: Elemental, Nivel1-8 (progresión del alumno)
 - credits: créditos de recuperación (license da +1, usar recuperación -1)
 """
-from datetime import date, datetime
+from datetime import date, datetime, time as dt_time
 from decimal import Decimal
 # pyrefly: ignore [missing-import]
 from pydantic import BaseModel, Field, ConfigDict
@@ -20,6 +20,7 @@ from typing import Optional, List
 # Importar enums desde los modelos
 from app.models.enrollment import EnrollmentStatus, EnrollmentLevel
 from app.models.class_model import ClassFormat
+from app.models.schedule import DayOfWeek
 
 
 class EnrollmentBase(BaseModel):
@@ -117,6 +118,27 @@ class EnrollmentUpdate(BaseModel):
         ge=0,
         description="Matrícula de inscripción"
     )
+
+
+class ReassignSlot(BaseModel):
+    day: DayOfWeek
+    time: dt_time
+    room_id: int | None = None
+
+
+class EnrollmentReassignRequest(BaseModel):
+    """Cambiar profesor o materia (PUT /enrollments/{id}/reassign). La duración sale de la materia."""
+    teacher_id: int = Field(..., gt=0)
+    instrument_id: int = Field(..., gt=0)
+    format: ClassFormat | None = None
+    change_from: date
+    schedules: List[ReassignSlot]
+
+
+class EnrollmentReassignResponse(BaseModel):
+    schedules_created: int
+    classes_deleted: int
+    classes_generated: int
 
 
 # ========================================
