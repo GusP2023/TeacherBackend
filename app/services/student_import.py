@@ -37,6 +37,7 @@ from app.schemas.enrollment import EnrollmentCreate
 from app.schemas.schedule import ScheduleCreate
 from app.schemas.student import StudentCreate
 from app.services import class_start, institution, schedule_rules, subscriptions
+from app.services.enrollment_change import has_rooms
 
 logger = logging.getLogger(__name__)
 
@@ -265,6 +266,8 @@ async def _teacher(db, org_id: int, name: str, subject: Instrument, emails: dict
 
 async def _room(db, org_id: int, branch_name: str, room_name: str, found: dict) -> int | None:
     if not room_name:
+        if await has_rooms(db, org_id):
+            raise RowError("Completá la sala: cada horario necesita una.")
         return None
     branches = (await db.execute(select(Branch).where(Branch.organization_id == org_id))).scalars().all()
     branch = None

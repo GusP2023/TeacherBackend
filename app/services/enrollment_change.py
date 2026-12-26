@@ -119,6 +119,8 @@ async def reassign(db: AsyncSession, enrollment: Enrollment, organization_id: in
         group_room = await ensure_slot_free(db, teacher_id, slot.day, slot.time, duration, enrollment.id)
         if group_room and slot.room_id and slot.room_id != group_room:
             raise ValueError("A esa hora el grupo ya está en otra sala. Elegí la sala del grupo.")
+        if not (slot.room_id or group_room) and await has_rooms(db, organization_id):
+            raise ValueError("Elegí la sala de cada horario.")
         schedule = Schedule(
             enrollment_id=enrollment.id, teacher_id=teacher_id, day=slot.day, time=slot.time, duration=duration,
             valid_from=change_from, valid_until=None, active=True, room_id=slot.room_id or group_room,
@@ -127,7 +129,7 @@ async def reassign(db: AsyncSession, enrollment: Enrollment, organization_id: in
         await db.flush()
         created.append(schedule)
         if schedule.room_id is not None:
-            await _check_room(db, organization_id, schedule, enrollment, change_from)
+            await check_room(db, organization_id, schedule, enrollment, change_from)
 
     generated = 0
     for schedule in created:
@@ -146,7 +148,14 @@ async def reassign(db: AsyncSession, enrollment: Enrollment, organization_id: in
     }
 
 
-async def _check_room(db: AsyncSession, organization_id: int | None, schedule: Schedule,
+async def has_rooms(db: AsyncSession, organization_id: int | None) -> bool:
+    """Con salas cargadas, cada horario lleva una: define también la sucursal de ese día."""
+    return (await db.execute(
+        select(Room.id).where(Room.organization_id == organization_id, Room.active.is_(True)).limit(1)
+    )).first() is not None
+
+
+async def check_room(db: AsyncSession, organization_id: int | None, schedule: Schedule,
                       enrollment: Enrollment, change_from: date) -> None:
     room = (await db.execute(
         select(Room).options(selectinload(Room.instruments)).where(Room.id == schedule.room_id)

@@ -347,6 +347,8 @@ async def reactivate_enrollment(
     """
     from app.models.suspension_history import SuspensionHistory
     from app.jobs.class_generator import generate_classes_for_enrollment, months_to_cover
+    from app.models.teacher import Teacher
+    from app.services.enrollment_change import check_room
 
     # Obtener enrollment
     result = await db.execute(
@@ -443,10 +445,18 @@ async def reactivate_enrollment(
             duration=schedule_data.get('duration', 45),
             valid_from=reactivate_from,
             valid_until=end_date_val,
-            active=True
+            active=True,
+            room_id=schedule_data.get('room_id'),
         )
         db.add(schedule)
         await db.flush()
+        if schedule.room_id is not None:
+            teacher = await db.get(Teacher, enrollment.teacher_id)
+            try:
+                await check_room(db, teacher.organization_id, schedule, enrollment, reactivate_from)
+            except ValueError as error:
+                await db.rollback()
+                return {"success": False, "error": str(error)}
         created_schedules.append(schedule)
 
     # ✅ Eliminar clases futuras generadas de schedules antiguos

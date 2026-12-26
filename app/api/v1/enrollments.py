@@ -760,7 +760,8 @@ async def reactivate_enrollment_put(
                 "day": s.day,
                 "time": s.time,
                 "duration": s.duration,
-                "end_date": s.end_date
+                "end_date": s.end_date,
+                "room_id": getattr(s, "room_id", None),
             }
             for s in data.schedules
         ]

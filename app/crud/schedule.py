@@ -641,7 +641,7 @@ async def validate_slot_availability(
     # Con fecha de inicio solo importa lo que pasa desde ahí, durante un mes
     dated = await dated_conflicts(
         db, teacher_id, day, time_obj, duration, from_date or date.today(),
-        to_date=from_date + timedelta(days=31) if from_date else None,
+        to_date=institution.end_of_month(from_date) if from_date else None,
         exclude_schedule_id=exclude_schedule_id, group=format == ClassFormat.GROUP,
     )
     if not overlapping:

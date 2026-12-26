@@ -5,6 +5,9 @@ y en qué horario atiende. Sin perfil guardado se comporta como una escuela de m
 Catálogo de materias (tabla instruments): las filas sin organización son el catálogo de música,
 visible para las escuelas de música; cada escuela puede sumar las suyas y ocultar las comunes.
 """
+from calendar import monthrange
+from datetime import date
+
 from fastapi import HTTPException
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -237,13 +240,17 @@ async def hours_warning(db: AsyncSession, organization_id: int | None, day: str,
     return f"Fuera del horario de atención{where}: {reason}."
 
 
+def end_of_month(day: date) -> date:
+    return day.replace(day=monthrange(day.year, day.month)[1])
+
+
 async def event_warning(db: AsyncSession, organization_id: int | None, day: str, start: str, duration: int,
                         teacher_id: int, room_id: int | None = None, from_date=None) -> str | None:
     """
     Aviso si un evento que viene ocupa ese día de semana y hora, con la sala o el profesor.
     Con fecha de inicio de clases solo se miran los eventos del mes que arranca ahí.
     """
-    from datetime import date, timedelta
+    from datetime import date
 
     from sqlalchemy.orm import selectinload
 
@@ -254,7 +261,7 @@ async def event_warning(db: AsyncSession, organization_id: int | None, day: str,
     events = (await db.execute(
         select(Event).options(selectinload(Event.teachers))
         .where(Event.organization_id == organization_id, Event.date >= (from_date or date.today()),
-               *([Event.date <= from_date + timedelta(days=31)] if from_date else []))
+               *([Event.date <= end_of_month(from_date)] if from_date else []))
         .order_by(Event.date)
     )).scalars().all()
     begin = int(start[:2]) * 60 + int(start[3:5])

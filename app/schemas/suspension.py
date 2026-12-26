@@ -25,6 +25,7 @@ class ReactivateScheduleData(BaseModel):
     day: str = Field(..., description="Día de la semana (monday-sunday)")
     time: str = Field(..., description="Hora en formato HH:MM o HH:MM:SS")
     duration: int = Field(45, description="Duración en minutos")
+    room_id: Optional[int] = None
     end_date: Optional[date] = Field(None, description="Fecha final de vigencia (YYYY-MM-DD)")
     
     @field_validator('end_date', mode='before')
