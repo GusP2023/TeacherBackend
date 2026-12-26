@@ -64,6 +64,8 @@ TEMPLATES: dict[str, dict] = {
 # recovery: la licencia da un crédito · record: solo queda anotada · none: no hay licencias
 LICENSE_MODES = ("recovery", "record", "none")
 
+DEFAULT_GROUP_SIZE = 4
+
 PROFILE_KEYS = (
     "subject_label", "levels", "class_duration", "day_start", "day_end", "break_start", "break_end",
 )
@@ -84,6 +86,9 @@ def resolve(stored: dict | None) -> dict:
         "license_pays_teacher": bool(stored.get("license_pays_teacher")),
         "recovery_needs_approval": stored.get("recovery_needs_approval", True),
         "subject_durations": dict(stored.get("subject_durations") or {}),
+        # Alumnos por grupo: el de la escuela, y las materias que difieren
+        "max_group_size": int(stored.get("max_group_size") or DEFAULT_GROUP_SIZE),
+        "subject_group_sizes": dict(stored.get("subject_group_sizes") or {}),
         # Qué se cobra y cuántos horarios admite cada inscripción
         "charges_monthly_fee": stored.get("charges_monthly_fee", True),
         "charges_enrollment_fee": stored.get("charges_enrollment_fee", True),
@@ -279,6 +284,11 @@ async def event_warning(db: AsyncSession, organization_id: int | None, day: str,
 def duration_for(profile: dict, instrument_id: int | None) -> int:
     """Minutos de una clase de esa materia."""
     return int(profile["subject_durations"].get(str(instrument_id)) or profile["class_duration"])
+
+
+def group_size_for(profile: dict, instrument_id: int | None) -> int:
+    """Cuántos alumnos admite un grupo de esa materia."""
+    return int(profile["subject_group_sizes"].get(str(instrument_id)) or profile["max_group_size"])
 
 
 async def enrollment_duration(db: AsyncSession, enrollment) -> int:

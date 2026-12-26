@@ -21,6 +21,8 @@ class InstitutionProfile(BaseModel):
     license_pays_teacher: bool = False
     recovery_needs_approval: bool = True
     subject_durations: dict[str, int] = {}
+    max_group_size: int = 4
+    subject_group_sizes: dict[str, int] = {}
     charges_monthly_fee: bool = True
     charges_enrollment_fee: bool = True
     offers_single_classes: bool = True
@@ -54,6 +56,17 @@ class InstitutionProfileUpdate(BaseModel):
     palette: Literal["oro", "azul"] | None = None
     # Materias con duración distinta a la de la escuela; reemplaza la lista completa
     subject_durations: dict[int, int] | None = None
+
+    # Alumnos por grupo; las materias listadas reemplazan la lista completa
+    max_group_size: int | None = Field(None, ge=2, le=100)
+    subject_group_sizes: dict[int, int] | None = None
+
+    @field_validator("subject_group_sizes")
+    @classmethod
+    def _group_sizes(cls, value: dict[int, int] | None) -> dict[int, int] | None:
+        if value and any(not 2 <= size <= 100 for size in value.values()):
+            raise ValueError("El grupo debe admitir entre 2 y 100 alumnos.")
+        return value
 
     @field_validator("subject_durations")
     @classmethod

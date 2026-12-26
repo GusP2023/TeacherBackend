@@ -28,6 +28,8 @@ from app.api.v1 import sync as SYNC  # noqa: E402
 from app.crud import enrollment as enrollment_crud  # noqa: E402
 from app.crud import schedule as schedule_crud  # noqa: E402
 from app.jobs.class_generator import generate_classes_for_enrollment  # noqa: E402
+from app.services import class_start  # noqa: E402
+from app.services.academic_calendar import OrgCalendar  # noqa: E402
 from app.models import (  # noqa: E402
     AcademicBreak, AcademicHoliday, AcademicYear, Attendance, AttendanceStatus, Base, Class,
     ClassStatus, ClassType, CreditTransaction, CreditTransactionSource, DayOfWeek, Enrollment,
@@ -445,6 +447,16 @@ class CalendarTests(unittest.IsolatedAsyncioTestCase):
         payload = await SYNC._sync_calendar(self.db, self.org.id)
         self.assertEqual(payload["breaks"][0]["break_class_mode"], "license")
         SYNC.InitialSyncResponse.model_fields["calendar"]
+
+
+class ClassStartDaysOffTest(unittest.TestCase):
+    def test_holidays_and_breaks_from_the_first_month(self):
+        calendar = OrgCalendar(
+            years=[(date(2027, 1, 1), date(2027, 12, 31))], holidays={date(2027, 3, 10): "Feriado"},
+            breaks=[SimpleNamespace(start_date=date(2027, 3, 22), end_date=date(2027, 3, 23))],
+        )
+        days = class_start.days_off(calendar, date(2027, 3, 15), date(2027, 3, 1))
+        self.assertEqual(days[:3], [date(2027, 3, 10), date(2027, 3, 22), date(2027, 3, 23)])
 
 
 if __name__ == "__main__":

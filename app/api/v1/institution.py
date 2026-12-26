@@ -20,6 +20,7 @@ from app.schemas.institution import (
     ApplyTemplate, InstitutionProfile, InstitutionProfileUpdate, PriceList, SubjectCreate, TemplateItem,
 )
 from app.services import class_start, institution
+from app.services.academic_calendar import load_calendar
 
 router = APIRouter()
 manage = require_permission("org.manage_organization")
@@ -98,14 +99,19 @@ async def save_price_list(
 async def get_class_start(
     db: AsyncSession = Depends(get_db), current_teacher: Teacher = Depends(get_current_teacher)
 ):
-    """Para quien inscribe aunque no administre gestiones. annual_fee es la matrícula general."""
+    """Para quien inscribe aunque no administre gestiones. annual_fee es la matrícula general;
+    days_off son los feriados y recesos."""
     year = (
         await class_start.open_year(db, current_teacher.organization_id)
         if current_teacher.organization_id is not None else None
     )
     settings = (year.settings or {}) if year else {}
+    today = date.today()
+    minimum = class_start.earliest(year, today)
+    calendar = await load_calendar(db, current_teacher.organization_id)
     return {
-        "minimum": class_start.earliest(year, date.today()),
+        "minimum": minimum,
+        "days_off": class_start.days_off(calendar, minimum, today),
         "annual_fee": float(settings.get("annual_fee_amount") or 0),
     }
 
@@ -132,8 +138,10 @@ async def update_profile(
     changes = data.model_dump(exclude_unset=True)
     if changes.get("subject_durations") is not None:
         changes["subject_durations"] = {str(k): v for k, v in changes["subject_durations"].items()}
+    if changes.get("subject_group_sizes") is not None:
+        changes["subject_group_sizes"] = {str(k): v for k, v in changes["subject_group_sizes"].items()}
     for key in ("subject_label", "levels", "class_duration", "day_start", "day_end",
-                "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "palette", "work_days"):
+                "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "max_group_size", "subject_group_sizes", "palette", "work_days"):
         if key in changes and changes[key] is None:
             del changes[key]
     merged = {**institution.resolve(org.profile), **changes}
@@ -168,7 +176,7 @@ async def apply_template(
     # La regla de licencias elegida a mano y las duraciones por materia se conservan
     kept = {
         key: value for key, value in (org.profile or {}).items()
-        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "logo",
+        if key in ("hidden_subject_ids", "license_mode", "license_pays_teacher", "recovery_needs_approval", "subject_durations", "max_group_size", "subject_group_sizes", "logo",
                    "charges_monthly_fee", "charges_enrollment_fee", "offers_single_classes", "max_schedules", "palette",
                    "work_days", "recovery_needs_approval", "price_list", "discount_reasons")
     }
@@ -290,6 +298,10 @@ async def rename_subject(
         if str(old_id) in durations:
             durations[str(subject.id)] = durations.pop(str(old_id))
             profile["subject_durations"] = durations
+        sizes = dict(profile.get("subject_group_sizes") or {})
+        if str(old_id) in sizes:
+            sizes[str(subject.id)] = sizes.pop(str(old_id))
+            profile["subject_group_sizes"] = sizes
         org.profile = profile
     await db.commit()
     await db.refresh(subject)

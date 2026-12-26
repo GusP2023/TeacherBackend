@@ -13,6 +13,7 @@ from app.models.room_period import RoomPeriod
 from app.models.teacher import Teacher
 from app.services import room_periods
 from app.services import license_service
+from app.services import institution
 from app.models.schedule import Schedule, DayOfWeek
 from app.models.attendance import Attendance, AttendanceStatus
 from app.models.event import Event
@@ -400,6 +401,12 @@ async def group_of(db: AsyncSession, schedule: Schedule) -> list[Schedule]:
     )
 
 
+async def _group_limit(db: AsyncSession, teacher_id: int, instrument_id: int | None) -> int:
+    teacher = await db.get(Teacher, teacher_id)
+    profile = await institution.get_profile(db, getattr(teacher, "organization_id", None))
+    return institution.group_size_for(profile, instrument_id)
+
+
 async def ensure_slot_free(db: AsyncSession, teacher_id: int, day, start, duration: int, enrollment_id: int,
                            exclude_schedule_id: int | None = None) -> int | None:
     """
@@ -445,8 +452,9 @@ async def ensure_slot_free(db: AsyncSession, teacher_id: int, day, start, durati
     if enrollment_obj.format != ClassFormat.GROUP:
         return None
     mates = await group_mates(db, teacher_id, day, start, duration, enrollment_obj.instrument_id, enrollment_id)
-    if len(mates) >= settings.MAX_GROUP_CLASS_SIZE:
-        raise ValueError(f"Ese grupo está lleno ({len(mates)}/{settings.MAX_GROUP_CLASS_SIZE}).")
+    limit = await _group_limit(db, teacher_id, enrollment_obj.instrument_id)
+    if len(mates) >= limit:
+        raise ValueError(f"Ese grupo está lleno ({len(mates)}/{limit}).")
     return next((mate.room_id for mate in mates if mate.room_id is not None), None)
 
 
@@ -608,6 +616,7 @@ async def validate_slot_availability(
     else:
         time_obj = time
 
+    group_limit = await _group_limit(db, teacher_id, instrument_id)
     new_start = time_obj
     new_end = (datetime.combine(datetime.today(), time_obj) + timedelta(minutes=duration)).time()
 
@@ -645,7 +654,7 @@ async def validate_slot_availability(
         exclude_schedule_id=exclude_schedule_id, group=format == ClassFormat.GROUP,
     )
     if not overlapping:
-        max_capacity = settings.MAX_GROUP_CLASS_SIZE if format == ClassFormat.GROUP else 1
+        max_capacity = group_limit if format == ClassFormat.GROUP else 1
         return {
             "available": True,
             "message": "Horario disponible",
@@ -678,7 +687,7 @@ async def validate_slot_availability(
             "available": False,
             "message": f"Conflicto con clase de {overlap_start} a {overlap_end}{student_suffix}",
             "current_students": len(overlapping),
-            "max_students": settings.MAX_GROUP_CLASS_SIZE if format == ClassFormat.GROUP else 1,
+            "max_students": group_limit if format == ClassFormat.GROUP else 1,
             "existing_format": enrollment_obj.format.value,
             "conflict": True
         }
@@ -695,7 +704,7 @@ async def validate_slot_availability(
             "available": False,
             "message": f"Este horario ya existe como {format_name}",
             "current_students": len(exact_matches),
-            "max_students": settings.MAX_GROUP_CLASS_SIZE if existing_format == ClassFormat.GROUP else 1,
+            "max_students": group_limit if existing_format == ClassFormat.GROUP else 1,
             "existing_format": existing_format.value,
             "conflict": True
         }
@@ -709,7 +718,7 @@ async def validate_slot_availability(
             "available": False,
             "message": "A esa hora el profesor tiene un grupo de otra materia",
             "current_students": current_count,
-            "max_students": settings.MAX_GROUP_CLASS_SIZE,
+            "max_students": group_limit,
             "existing_format": existing_format.value,
             "conflict": True
         }
@@ -734,7 +743,7 @@ async def validate_slot_availability(
             "conflict": False
         }
 
-    max_capacity = settings.MAX_GROUP_CLASS_SIZE
+    max_capacity = group_limit
     if current_count >= max_capacity:
         return {
             "available": False,

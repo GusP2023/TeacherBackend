@@ -122,11 +122,6 @@ class Settings(BaseSettings):
     DEFAULT_CLASS_DURATION: int = 45  # minutos
 
     # ========================================
-    # CLASES GRUPALES
-    # ========================================
-    MAX_GROUP_CLASS_SIZE: int = 4  # Máximo de alumnos en un horario grupal
-    
-    # ========================================
     # CONFIGURACIÓN DE MODELOS
     # ========================================
     # Correo (Resend). Sin estas tres variables no se envía nada y todo lo demás funciona.
